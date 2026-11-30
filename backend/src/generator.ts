@@ -1,3 +1,4 @@
+import { requestHeadersScript } from "./auth/k6-headers.js";
 import { randomUUID } from "node:crypto";
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -113,6 +114,7 @@ export function generateK6Script({
         : path;
 
     const url = new URL(pathTemplate, baseUrl);
+    if (url.origin !== new URL(baseUrl).origin) throw new Error("테스트 대상 Origin이 일치하지 않습니다.");
 
     for (const [key, value] of Object.entries(query)) {
         if (
@@ -169,11 +171,15 @@ export function generateK6Script({
         gracefulStop: "5s",
     };
 
-    const k6Thresholds = thresholds.enabled ? {
-        http_req_duration: [`p(95)<=${thresholds.p95Ms}`],
-        http_req_failed: [`rate<${thresholds.failureRatePercent / 100}`],
-        http_reqs: [`rate>=${thresholds.minRps}`],
-    } : {};
+    const k6Thresholds = {
+        "http_reqs{phase:load}": [], "http_req_duration{phase:load}": [], "http_req_failed{phase:load}": [],
+        "http_reqs{phase:csrf}": [], "http_req_duration{phase:csrf}": [], "http_req_failed{phase:csrf}": [],
+        ...(thresholds.enabled ? {
+        "http_req_duration{phase:load}": [`p(95)<=${thresholds.p95Ms}`],
+        "http_req_failed{phase:load}": [`rate<${thresholds.failureRatePercent / 100}`],
+        "http_reqs{phase:load}": [`rate>=${thresholds.minRps}`],
+    } : {}),
+    };
 
     const options = isDelete
         ? {
@@ -194,7 +200,11 @@ export function generateK6Script({
     // 반환값은 k6에서 실행할 JavaScript 소스 문자열입니다.
     return `
 import http from "k6/http";
+http.setResponseCallback(http.expectedStatuses({ min: 200, max: 299 }));
 import { check } from "k6";
+import { Counter } from "k6/metrics";
+const txSuccess = new Counter("transaction_succeeded");
+const txFailure = new Counter("transaction_failed");
 import exec from "k6/execution";
 import { sleep } from "k6";
 
@@ -207,6 +217,7 @@ export const options = {
                 : `vus: ${Number(vus)},
     duration: ${JSON.stringify(duration)},`
     }
+    maxRedirects: 0,
     thresholds: ${JSON.stringify(k6Thresholds)}
 };
 
@@ -268,9 +279,11 @@ function extractCreatedId(response) {
     }
 }
 
-const COMMON_HEADERS = JSON.parse(__ENV.COMMON_REQUEST_HEADERS || "{}");
+${requestHeadersScript}
 
 export default function () {
+    let txOk = false;
+    try {
     const token = __ENV.ACCESS_TOKEN;
     const headers = {
         ...(token ? { authorization: "Bearer " + token } : {}),
@@ -325,18 +338,21 @@ export default function () {
         requestData = JSON.stringify(bodyObject);
     }
 
+    applyCsrf(${JSON.stringify(httpMethod)}, ${JSON.stringify(new URL(baseUrl).origin)}, requestUrl.slice(${JSON.stringify(new URL(baseUrl).origin)}.length).split("?")[0], headers, http.cookieJar());
     const response = http.request(
         ${JSON.stringify(httpMethod)},
         requestUrl,
         requestData,
-        { headers, ...(Object.keys(COMMON_HEADERS).length || token ? { redirects: 0 } : {}) }
+        { headers, redirects: 0, tags: { phase: "load" } }
     );
 
+    checkAuthenticationResponse(response);
     const success = check(response, {
         "status is 2xx": (r) =>
             r.status >= 200 && r.status < 300
     });
 
+    txOk = success;
     // POST 성공 시 생성된 ID 수집
     if (AUTO_CLEANUP && success) {
         const createdId = extractCreatedId(response);
@@ -359,20 +375,19 @@ export default function () {
                 type: "HTTP_FAILURE",
                 timestamp: new Date().toISOString(),
                 method: ${JSON.stringify(httpMethod)},
-                path: requestUrl,
+                path: "[redacted]",
                 status: response.status,
-                error: response.error ?? null,
+                error: null,
                 errorCode: response.error_code ?? null,
                 durationMs: response.timings.duration,
-                responseBody: response.body
-                    ? String(response.body).slice(0, 300)
-                    : null,
+                responseBody: null,
                 vu: __VU,
                 iteration: __ITER
             })
         );
     }
 
+    } finally { (txOk ? txSuccess : txFailure).add(1); }
     if (!IS_DELETE && SLEEP_SECONDS > 0) {
         sleep(SLEEP_SECONDS);
     }

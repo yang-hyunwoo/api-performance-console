@@ -1,0 +1,8 @@
+.settings-page { min-width: 0; color: #1e293b; font-size: 13px; }
+.settings-body { width: min(1200px, calc(100% - 40px)); margin: 28px auto; }
+.settings-page .allowed-targets { background: #fff; padding: 16px; border-radius: 8px; }
+.settings-page .allowed-targets h2 { font-size: 16px; margin: 0 0 12px; }
+.settings-page .allowed-targets input { height: 34px; border: 1px solid #cbd5e1; border-radius: 6px; padding: 0 10px; font: inherit; }
+.settings-page .allowed-targets button { min-height: 34px; padding: 6px 12px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: #334155; cursor: pointer; font: inherit; }
+.settings-page .allowed-targets button[type=submit] { background: #2563eb; color: white; border-color: #2563eb; }
+.settings-page .allowed-targets button:disabled { opacity: .5; cursor: not-allowed; }

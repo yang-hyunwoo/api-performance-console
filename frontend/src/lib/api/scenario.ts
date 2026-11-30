@@ -2,6 +2,9 @@ import type { ApiOperation, JsonValue } from "../../types/api";
 
 export interface ScenarioStep {
   id: string;
+  projectId?: string;
+  gatewayPrefix?: string;
+  baseUrl?: string;
   operation: ApiOperation;
   parameters: Record<string, string>;
   bodyValues: Record<string, string>;
@@ -16,6 +19,7 @@ export interface ScenarioConfig {
   sleepSeconds: number;
   steps: Array<{
     id: string;
+    baseUrl?: string;
     method: string;
     path: string;
     query: Record<string, string>;
@@ -51,7 +55,8 @@ export function resolveVariables(value: unknown, variables: Record<string, unkno
   return value;
 }
 export function validateScenario(config: ScenarioConfig): void {
-  if (!/^https?:\/\//.test(config.baseUrl)) throw new Error("Base URL은 http(s) URL이어야 합니다.");
+  const url = new URL(config.baseUrl);
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("Base URL은 인증 정보가 없는 HTTP(S) URL이어야 합니다.");
   if (!Number.isInteger(config.vus) || config.vus < 1) throw new Error("VU는 1 이상이어야 합니다.");
   if (!/^\d+(s|m|h)$/.test(config.duration)) throw new Error("실행 시간 형식이 올바르지 않습니다.");
   if (!Number.isFinite(config.sleepSeconds) || config.sleepSeconds < 0 || config.sleepSeconds > 10) {

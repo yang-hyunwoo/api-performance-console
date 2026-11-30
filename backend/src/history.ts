@@ -47,7 +47,7 @@ export function saveTestRun(
 ): void {
     const kind = scenario ? "scenario" : "single";
     const target = new URL(config.baseUrl).origin;
-    const requests = (scenario ?? [config]).map(({ method, path }) => ({ method, path }));
+    const requests = (scenario ?? [config]).map(({ method, path, baseUrl }) => ({ method, path, ...(baseUrl && new URL(baseUrl).origin !== target ? { origin: new URL(baseUrl).origin } : {}) }));
     const distributed = !scenario && config.pathIdMode === "distributed";
     const load = !scenario && config.method === "DELETE"
         ? { mode: "iterations" as const, iterations: config.pathIds.length, maxDuration: "3m" }
@@ -68,7 +68,7 @@ export function saveTestRun(
         INSERT INTO test_runs (
             run_id, kind, target, requests, started_at, finished_at, load_label, comparison_key, status, metrics
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(run_id) DO NOTHING
+            ON CONFLICT(run_id) DO NOTHING
     `).run(
         result.runId, kind, target, JSON.stringify(requests), startedAt, new Date().toISOString(),
         loadLabel, comparisonKey, result.executionStatus, result.metricsAvailable ? JSON.stringify(result.metrics) : null,
@@ -89,7 +89,7 @@ interface HistoryRow {
     metrics: string | null;
 }
 
-export function getTestHistory(before?: number, query = "", comparable = false) {
+export function getTestHistory(before?: number, query = "", comparable = false, kind?: HistoryRow["kind"], status?: HistoryRow["status"]) {
     const limit = 30;
     const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const searchable = `lower(concat_ws(' ', run_id, target, requests, load_label, started_at,
@@ -97,9 +97,10 @@ export function getTestHistory(before?: number, query = "", comparable = false) 
         CASE kind WHEN 'single' THEN '단일 API' ELSE '시나리오' END))`;
     const matches = terms.map(() => ` AND instr(${searchable}, ?) > 0`).join("");
     const completed = comparable ? " AND status = 'completed' AND metrics IS NOT NULL" : "";
+    const filters = `${kind ? " AND kind = ?" : ""}${status ? " AND status = ?" : ""}`;
     const rows = getDatabase().prepare(`
-        SELECT * FROM test_runs WHERE id < ?${completed}${matches} ORDER BY id DESC LIMIT ?
-    `).all(before ?? Number.MAX_SAFE_INTEGER, ...terms, limit + 1) as unknown as HistoryRow[];
+        SELECT * FROM test_runs WHERE id < ?${completed}${matches}${filters} ORDER BY id DESC LIMIT ?
+    `).all(before ?? Number.MAX_SAFE_INTEGER, ...terms, ...(kind ? [kind] : []), ...(status ? [status] : []), limit + 1) as unknown as HistoryRow[];
     const runs = rows.slice(0, limit).map(row => ({
         cursor: row.id,
         runId: row.run_id,

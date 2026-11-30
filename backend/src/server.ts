@@ -1,24 +1,50 @@
+import { detectCsrf } from "./auth/csrf-detect.js";
+import { isAllowedAuthOrigin, isValidCsrf, type CsrfConfig } from "./csrf.js";
+import { readProjects, saveProjects } from "./projects.js";
+import { isAllowedTarget, listTargets, normalizeOrigin, addTarget, removeTarget } from "./target-policy.js";
 import express from "express";
 import cors from "cors";
 import type { Request, Response } from "express";
-import { parseOperations } from "./openapi.js";
+import { parseOperations, parseImportedOpenApi } from "./openapi.js";
 import { parseScenario } from "./scenario.js";
 import { getTestHistory } from "./history.js";
 import { executeK6, getActiveK6Run, cancelActiveK6Run, subscribeK6Metrics } from "./runner.js";
 
 const app = express();
 app.use(cors({ origin: "http://localhost:5173" }));
-app.use(express.json({ limit: "1mb" }));
+app.use((req, res, next) => {
+    const limit = req.method === "PUT" && req.path === "/api/projects" ? "20mb" : req.method === "POST" && req.path === "/api/openapi/import" ? "10mb" : "1mb";
+    express.json({ limit })(req, res, next);
+});
 
 const PORT = 4000;
 const HOST = "127.0.0.1";
 const ALLOWED_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 const DISTRIBUTION_METHODS = ["PUT", "PATCH", "DELETE"] as const;
-const ALLOWED_HOSTS = ["localhost", "127.0.0.1"];
+
 
 type HttpMethod = (typeof ALLOWED_METHODS)[number];
 type PathIdMode = "same" | "distributed";
 type JsonObject = Record<string, unknown>;
+
+export interface AutoLoginConfig {
+    baseUrl?: string;
+    path: string;
+    body: JsonObject;
+    tokenPath: string;
+}
+
+export interface SessionLoginConfig {
+    baseUrl?: string;
+    csrfBaseUrl?: string;
+    path: string;
+    body: JsonObject;
+    cookieName: string;
+    csrfEnabled: boolean;
+    csrfPath?: string;
+    csrfTokenPath?: string;
+    csrfHeaderName?: string;
+}
 
 export interface K6TestConfig {
     baseUrl: string;
@@ -41,17 +67,46 @@ export interface K6TestConfig {
     cleanupPath: string;
     cleanupIdField: string;
     accessToken?: string;
+    autoLogin?: AutoLoginConfig;
+    sessionLogin?: SessionLoginConfig;
+    csrf?: CsrfConfig;
     commonHeaders?: Record<string, string>;
     generateRequestId?: boolean;
-    thresholds: { enabled: boolean; p95Ms: number; failureRatePercent: number; minRps: number };
+    thresholds: { enabled: boolean; p95Ms: number; failureRatePercent: number; minRps: number; minTps?: number };
 }
 
 function isRecord(value: unknown): value is JsonObject {
     return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function isValidRequestSettings(value: JsonObject): value is JsonObject & Pick<K6TestConfig, "commonHeaders" | "generateRequestId"> {
-    const { commonHeaders, generateRequestId } = value;
+function isValidAutoLogin(value: unknown): value is AutoLoginConfig {
+    if (!isRecord(value)) return false;
+    const { path, body, tokenPath } = value;
+    return isAllowedAuthOrigin(value.baseUrl) && isValidRelativePath(path) && path.length <= 2048 &&
+        !/[\s{}\x00-\x1f\x7f]/.test(path) && !/%2e/i.test(path) &&
+        isRecord(body) && Buffer.byteLength(JSON.stringify(body), "utf8") <= 65536 &&
+        isValidCleanupIdField(tokenPath);
+}
+
+function isValidSessionLogin(value: unknown): value is SessionLoginConfig {
+    if (!isRecord(value)) return false;
+    const { path, body, cookieName, csrfEnabled, csrfPath, csrfTokenPath, csrfHeaderName } = value;
+    if (!isAllowedAuthOrigin(value.baseUrl) || !isAllowedAuthOrigin(value.csrfBaseUrl) || !isValidAutoLogin({ path, body, tokenPath: "token" }) ||
+        typeof cookieName !== "string" || cookieName.length > 100 ||
+        !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(cookieName) ||
+        typeof csrfEnabled !== "boolean") return false;
+    if (!csrfEnabled) return [csrfPath, csrfTokenPath, csrfHeaderName].every(v => v === undefined || typeof v === "string");
+    return isValidAutoLogin({ path: csrfPath, body: {}, tokenPath: csrfTokenPath }) &&
+        typeof csrfHeaderName === "string" && csrfHeaderName.length <= 100 &&
+        /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(csrfHeaderName) &&
+        !/^(cookie|authorization|host|content-length|transfer-encoding|connection|x-request-id|content-type|upgrade|te|trailer|keep-alive|proxy-.*)$/i.test(csrfHeaderName);
+}
+
+function isValidRequestSettings(value: JsonObject): value is JsonObject & Pick<K6TestConfig, "commonHeaders" | "generateRequestId" | "autoLogin" | "sessionLogin" | "csrf"> {
+    const { commonHeaders, generateRequestId, autoLogin, accessToken, sessionLogin, csrf } = value;
+    if (csrf !== undefined && (!isValidCsrf(csrf) || (isValidSessionLogin(sessionLogin) && sessionLogin.csrfEnabled))) return false;
+    if (autoLogin !== undefined && (!isValidAutoLogin(autoLogin) || accessToken !== undefined)) return false;
+    if (sessionLogin !== undefined && (!isValidSessionLogin(sessionLogin) || autoLogin !== undefined || accessToken !== undefined)) return false;
     if (generateRequestId !== undefined && typeof generateRequestId !== "boolean") return false;
     if (commonHeaders === undefined) return true;
     if (!isRecord(commonHeaders) || JSON.stringify(commonHeaders).length > 16000) return false;
@@ -63,7 +118,10 @@ function isValidRequestSettings(value: JsonObject): value is JsonObject & Pick<K
         const normalized = name.toLowerCase();
         if (!/^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(normalized) || normalized.length > 100 ||
             /^(host|content-length|transfer-encoding|connection|proxy-.*|upgrade|te|trailer|keep-alive)$/.test(normalized) ||
-            names.has(normalized) || (generateRequestId && normalized === "x-request-id") ||
+            names.has(normalized) || (csrf !== undefined && (normalized === "cookie" || normalized === csrf.headerName.toLowerCase())) || (generateRequestId && normalized === "x-request-id") ||
+            (autoLogin !== undefined && normalized === "authorization") ||
+            (sessionLogin !== undefined && (normalized === "cookie" || normalized === "authorization" ||
+                (sessionLogin.csrfEnabled && normalized === sessionLogin.csrfHeaderName?.toLowerCase()))) ||
             typeof headerValue !== "string" || headerValue.length > 8192 || /[\x00-\x1f\x7f]/.test(headerValue)) {
             return false;
         }
@@ -72,11 +130,7 @@ function isValidRequestSettings(value: JsonObject): value is JsonObject & Pick<K
     return true;
 }
 
-function isLocalUrl(url: URL): boolean {
-    return ALLOWED_HOSTS.includes(url.hostname) &&
-        ["http:", "https:"].includes(url.protocol) &&
-        !url.username && !url.password;
-}
+
 
 function isValidRelativePath(path: unknown): path is string {
     if (typeof path !== "string" || !path.startsWith("/") ||
@@ -85,7 +139,7 @@ function isValidRelativePath(path: unknown): path is string {
         return false;
     }
     if (/%(?:2f|5c|3f|23|0[0-9a-f]|1[0-9a-f]|7f)/i.test(path)) return false;
-    if (path.split("/").some(segment => segment === "." || segment === "..")) return false;
+    if (path.split("/").some(segment => /^(?:\.|%2e){1,2}$/i.test(segment))) return false;
     return true;
 }
 
@@ -110,6 +164,7 @@ function isValidThresholds(value: unknown): boolean {
     return typeof value.enabled === "boolean" &&
         typeof value.p95Ms === "number" && Number.isFinite(value.p95Ms) && value.p95Ms > 0 && value.p95Ms <= 600000 &&
         typeof value.failureRatePercent === "number" && Number.isFinite(value.failureRatePercent) && value.failureRatePercent > 0 && value.failureRatePercent <= 100 &&
+        (value.minTps === undefined || (typeof value.minTps === "number" && Number.isFinite(value.minTps) && value.minTps > 0 && value.minTps <= 1000000)) &&
         typeof value.minRps === "number" && Number.isFinite(value.minRps) && value.minRps > 0 && value.minRps <= 1000000;
 }
 
@@ -141,6 +196,56 @@ app.get("/api/health", (_req: Request, res: Response) => {
     res.json({ status: "OK" });
 });
 
+// Browser mutations require the trusted local UI origin and JSON content.
+app.get("/api/targets", (_req: Request, res: Response) => {
+    try { res.json({ targets: listTargets() }); }
+    catch { res.status(500).json({ message: "허용 서버 목록 조회 실패" }); }
+});
+app.post("/api/targets", (req: Request, res: Response) => {
+    if (req.get("Origin") !== "http://localhost:5173" || !req.is("application/json")) {
+        res.status(403).json({ message: "허용된 로컬 UI에서만 등록할 수 있습니다." }); return;
+    }
+    if (getActiveK6Run().running) { res.status(409).json({ message: "테스트 종료 후 변경해주세요." }); return; }
+    let origin: string;
+    const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+    try { origin = normalizeOrigin(req.body?.origin); if (!name || name.length > 100) throw new Error("서버 이름은 1~100자입니다."); }
+    catch (error) { res.status(400).json({ message: errorMessage(error) }); return; }
+    try {
+        if (!addTarget(origin, name)) { res.status(409).json({ message: "이미 등록된 서버입니다." }); return; }
+        res.status(201).json({ targets: listTargets() });
+    } catch { res.status(500).json({ message: "허용 서버 저장 실패" }); }
+});
+app.delete("/api/targets", (req: Request, res: Response) => {
+    if (req.get("Origin") !== "http://localhost:5173" || !req.is("application/json")) {
+        res.status(403).json({ message: "허용된 로컬 UI에서만 삭제할 수 있습니다." }); return;
+    }
+    if (getActiveK6Run().running) { res.status(409).json({ message: "테스트 종료 후 변경해주세요." }); return; }
+    let origin: string;
+    try { origin = normalizeOrigin(req.body?.origin); }
+    catch (error) { res.status(400).json({ message: errorMessage(error) }); return; }
+    try { removeTarget(origin); res.json({ targets: listTargets() }); }
+    catch { res.status(500).json({ message: "허용 서버 삭제 실패" }); }
+});
+
+app.get("/api/projects", (_req, res) => {
+    try { res.json(readProjects()); } catch { res.status(500).json({ message: "프로젝트 파일을 읽지 못했습니다." }); }
+});
+app.put("/api/projects", (req, res) => {
+    if (req.get("Origin") !== "http://localhost:5173" || !req.is("application/json")) { res.status(403).json({ message: "허용된 로컬 UI에서만 저장할 수 있습니다." }); return; }
+    if (getActiveK6Run().running) { res.status(409).json({ message: "테스트 종료 후 변경해주세요." }); return; }
+    try {
+        const result = saveProjects(req.body);
+        if (!result) { res.status(409).json({ message: "다른 화면에서 변경되었습니다. 새로고침 후 다시 시도해주세요." }); return; }
+        res.json(result);
+    } catch (error) { res.status(400).json({ message: errorMessage(error) }); }
+});
+
+app.post("/api/auth/csrf/detect", async (req, res) => {
+    if (req.get("Origin") !== "http://localhost:5173" || !req.is("application/json")) { res.status(403).json({message:"허용된 로컬 UI에서만 실행할 수 있습니다."}); return; }
+    try { res.json(await detectCsrf(req.body?.origin, req.body?.path)); }
+    catch (error) { res.status(400).json({message: errorMessage(error)}); }
+});
+
 app.get("/api/openapi", async (req: Request, res: Response) => {
     try {
         const source = req.query.url;
@@ -155,8 +260,8 @@ app.get("/api/openapi", async (req: Request, res: Response) => {
             res.status(400).json({ message: "OpenAPI URL이 올바르지 않습니다." });
             return;
         }
-        if (!isLocalUrl(url)) {
-            res.status(400).json({ message: "로컬 OpenAPI 주소만 허용합니다." });
+        if (!isAllowedTarget(url)) {
+            res.status(400).json({ message: "허용되지 않은 OpenAPI Origin입니다. 허용 서버 관리에서 등록해주세요." });
             return;
         }
         const response = await fetch(url, {
@@ -174,6 +279,14 @@ app.get("/api/openapi", async (req: Request, res: Response) => {
     } catch (error: unknown) {
         console.error("[OPENAPI ERROR]", error);
         res.status(500).json({ message: errorMessage(error) });
+    }
+});
+
+app.post("/api/openapi/import", (req: Request, res: Response) => {
+    try {
+        res.json(parseImportedOpenApi(req.body));
+    } catch (error) {
+        res.status(400).json({ message: errorMessage(error) });
     }
 });
 
@@ -195,7 +308,7 @@ app.get("/api/tests/events", (req: Request, res: Response) => {
 });
 
 app.get("/api/tests/history", (req: Request, res: Response) => {
-    const { before, q, comparable } = req.query;
+    const { before, q, comparable, kind, status } = req.query;
     const cursor = typeof before === "string" && /^[1-9][0-9]*$/.test(before) ? Number(before) : undefined;
     if (before !== undefined && (cursor === undefined || !Number.isSafeInteger(cursor))) {
         res.status(400).json({ message: "올바른 이력 페이지가 아닙니다." });
@@ -204,11 +317,13 @@ app.get("/api/tests/history", (req: Request, res: Response) => {
 
     try {
         if ((q !== undefined && (typeof q !== "string" || q.length > 160)) ||
-            (comparable !== undefined && comparable !== "1")) {
+            (comparable !== undefined && comparable !== "1") ||
+            (kind !== undefined && kind !== "single" && kind !== "scenario") ||
+            (status !== undefined && status !== "completed" && status !== "cancelled" && status !== "error")) {
             res.status(400).json({ message: "이력 검색 조건을 확인해주세요." });
             return;
         }
-        res.json(getTestHistory(cursor, q, comparable === "1"));
+        res.json(getTestHistory(cursor, q, comparable === "1", kind, status));
     } catch (error) {
         console.error("[TEST HISTORY READ]", error);
         res.status(500).json({ message: "테스트 이력을 읽지 못했습니다." });
@@ -260,7 +375,7 @@ app.post("/api/scenarios/run", async (req: Request, res: Response) => {
         res.status(400).json({ message: "인증·공통 헤더 설정을 확인해주세요." });
         return;
     }
-    const { requestId, commonHeaders, generateRequestId } = raw;
+    const { requestId, commonHeaders, generateRequestId, autoLogin, sessionLogin, csrf } = raw;
     if (requestId !== undefined && !isScenarioRequestId(requestId)) {
         res.status(400).json({ message: "시나리오 실행 ID가 올바르지 않습니다." });
         return;
@@ -268,7 +383,7 @@ app.post("/api/scenarios/run", async (req: Request, res: Response) => {
 
     let scenario: ReturnType<typeof parseScenario>;
     try {
-        scenario = parseScenario(raw, isLocalUrl, isValidRelativePath, ALLOWED_METHODS);
+        scenario = parseScenario(raw, isAllowedTarget, isValidRelativePath, ALLOWED_METHODS);
     } catch (error) {
         res.status(400).json({ message: errorMessage(error) });
         return;
@@ -279,7 +394,7 @@ app.post("/api/scenarios/run", async (req: Request, res: Response) => {
         const result = await executeK6({
             baseUrl, vus, duration, method: "GET", path: "/scenario",
             loadMode: "constant", rampUpDuration: "30s", holdDuration: "30s", rampDownDuration: "30s",
-            query: {}, requestBody: null, uniqueFields: [], sleepSeconds, commonHeaders, generateRequestId,
+            query: {}, requestBody: null, uniqueFields: [], sleepSeconds, commonHeaders, generateRequestId, autoLogin, sessionLogin, csrf,
             pathIds: [], pathIdParameter: "id", pathIdMode: "same",
             autoCleanup: false, cleanupPath: "", cleanupIdField: "id",
             thresholds: { enabled: false, p95Ms: 500, failureRatePercent: 1, minRps: 100 },
@@ -322,6 +437,10 @@ app.post("/api/tests", async (req: Request, res: Response) => {
             cleanupIdField: raw.cleanupIdField === undefined ? "id" : raw.cleanupIdField,
         };
 
+        if (!isValidRequestSettings(candidate)) {
+            res.status(400).json({ message: "인증·공통 헤더 설정을 확인해주세요." });
+            return;
+        }
         if (!isTestConfig(candidate)) {
             res.status(400).json({ message: "테스트 설정이 올바르지 않습니다." });
             return;
@@ -335,8 +454,8 @@ app.post("/api/tests", async (req: Request, res: Response) => {
             res.status(400).json({ message: "Base URL이 올바르지 않습니다." });
             return;
         }
-        if (!isLocalUrl(parsed)) {
-            res.status(400).json({ message: "로컬 서버만 테스트할 수 있습니다." });
+        if (!isAllowedTarget(parsed)) {
+            res.status(400).json({ message: "허용되지 않은 테스트 Origin입니다. 허용 서버 관리에서 등록해주세요." });
             return;
         }
         const distributed = DISTRIBUTION_METHODS.some(m => m === config.method) &&
@@ -387,6 +506,7 @@ app.post("/api/tests", async (req: Request, res: Response) => {
         }
         const result = await executeK6({
             ...config,
+            baseUrl: parsed.origin,
             autoCleanup: shouldCleanup,
             cleanupPath: shouldCleanup ? config.cleanupPath : "",
         });
@@ -400,3 +520,4 @@ app.post("/api/tests", async (req: Request, res: Response) => {
 app.listen(PORT, HOST, () => {
     console.log(`K6 Runner: http://${HOST}:${PORT}`);
 });
+

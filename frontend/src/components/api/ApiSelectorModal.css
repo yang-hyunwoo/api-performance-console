@@ -1,0 +1,84 @@
+.api-selector-modal { width: min(760px, calc(100% - 32px)); max-height: 85vh; padding: 24px; border: 1px solid #dce5ef; border-radius: 14px; color: #172033; background: white; overflow: auto; }
+.api-selector-modal::backdrop { background: rgba(15,23,42,.48); }
+.api-selector-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:18px; }
+.api-selector-heading h2 { margin:0; font-size:18px; }
+.api-selector-modal .api-list { max-height: 55vh; }
+.api-selector-modal .api-info { flex:1; min-width:0; }
+
+
+.api-selector-modal .api-group {
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    overflow: hidden;
+    background: #ffffff;
+    margin-bottom: 10px;
+}
+
+.api-selector-modal .api-group-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 16px;
+    cursor: pointer;
+    user-select: none;
+    background: #f8fafc;
+    list-style: none;
+    transition: background 0.2s;
+}
+
+.api-selector-modal .api-group-header::-webkit-details-marker {
+    display: none;
+}
+
+.api-selector-modal .api-group-header:hover {
+    background: #f1f5f9;
+}
+
+.api-selector-modal .api-group-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 14px;
+    font-weight: 700;
+    color: #1e293b;
+}
+
+.api-selector-modal .api-group-arrow {
+    display: inline-block;
+    font-size: 10px;
+    color: #64748b;
+    transition: transform 0.2s;
+}
+
+.api-selector-modal .api-group[open] .api-group-arrow {
+    transform: rotate(90deg);
+}
+
+.api-selector-modal .api-group-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 26px;
+    padding: 3px 8px;
+    border-radius: 20px;
+    background: #e2e8f0;
+    color: #475569;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.api-selector-modal .api-group-items {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border-top: 1px solid #e2e8f0;
+}
+
+.api-selector-modal .api-group-items .api-item {
+    width: 100%;
+    margin: 0;
+}
+
+
+.api-selector-modal .api-group { flex-shrink: 0; min-width: 0; margin-bottom: 0; }

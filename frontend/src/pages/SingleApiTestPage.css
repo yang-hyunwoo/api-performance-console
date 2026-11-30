@@ -6,7 +6,7 @@ body {
     margin: 0;
     background: #f6f8fb;
     color: #172033;
-    font-family: Arial, "Noto Sans KR", sans-serif;
+    font-family: "Pretendard", "Noto Sans KR", "Segoe UI", "Malgun Gothic", sans-serif;
 }
 
 button,
@@ -29,25 +29,9 @@ button:disabled {
     margin: 0 auto;
 }
 
-.header {
-    background: #fff;
-    border-bottom: 1px solid #e5e9f0;
-    padding: 32px 0;
-}
 
-.eyebrow {
-    color: #64748b;
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0.12em;
-}
 
-.header h1 {
-    margin: 10px 0 8px;
-    font-size: 28px;
-}
 
-.header p,
 .muted {
     color: #64748b;
     font-size: 14px;
@@ -961,7 +945,7 @@ html {
 /* 실시간 RPS 그래프: 시간 및 RPS 축 눈금 */
 .live-chart-container { margin-bottom: 12px; }
 .live-chart-container .live-chart { height: auto; aspect-ratio: 640 / 190; margin-bottom: 0; overflow: visible; }
-.live-chart-label { fill: #64748b; font-size: 12px; font-family: Arial, "Noto Sans KR", sans-serif; font-variant-numeric: tabular-nums; }
+.live-chart-label { fill: #64748b; font-size: 12px; font-family: "Pretendard", "Noto Sans KR", "Segoe UI", "Malgun Gothic", sans-serif; font-variant-numeric: tabular-nums; }
 .live-chart-axis-title { margin-top: 5px; text-align: center; font-size: 12px; color: #64748b; }
 
 /* Recharts live performance panel */
@@ -1179,3 +1163,105 @@ html {
         grid-template-columns: 1fr;
     }
 }
+
+/* 단일 API 테스트 전용 레이아웃 */
+.single-api-page .container { width: min(1440px, calc(100% - 40px)); }
+.single-api-page .single-api-workspace > [hidden] { display: none; }
+.single-api-page .test-settings-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+.single-api-page .test-settings-heading h2 { margin: 0; }
+.single-api-page button.back-to-api { background: #fff; color: #334155; border: 1px solid #cbd5e1; }
+.single-api-page .test-config-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; margin-bottom: 20px; }
+.single-api-page .test-config-column { min-width: 0; border: 1px solid #e5e9f0; border-radius: 10px; padding: 18px; }
+.single-api-page .test-config-column > h3 { margin: 0 0 18px; font-size: 16px; }
+@media (max-width: 1000px) { .single-api-page .test-config-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 480px) { .single-api-page .container { width: calc(100% - 24px); } .single-api-page .test-config-column { padding: 12px; } }
+
+.single-api-page .api-change-actions { display:flex; flex-wrap:wrap; gap:8px; }
+
+
+.openapi-url-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+}
+
+.openapi-url-row > input {
+    flex: 1;
+    min-width: 0;
+    width: 100%;
+    height: 42px;
+    box-sizing: border-box;
+}
+
+.openapi-url-row > button {
+    flex-shrink: 0;
+    height: 42px;
+    padding: 0 18px;
+    white-space: nowrap;
+    margin: 0;
+}
+
+@media (max-width: 600px) {
+    .openapi-url-row {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .openapi-url-row > button {
+        width: 100%;
+    }
+}
+/* Compact test workspace — shared design tokens */
+.single-api-page, .scenario-page {
+    --test-font: "Pretendard", "Noto Sans KR", "Segoe UI", "Malgun Gothic", sans-serif;
+    --test-mono: "Cascadia Code", Consolas, "Malgun Gothic", monospace;
+    font-family: var(--test-font);
+    font-size: 13px;
+    line-height: 1.55;
+    color: #243247;
+    accent-color: #2563eb;
+}
+:is(.single-api-page, .scenario-page) :is(button, input, select, textarea) { font-family: inherit; font-size: 13px; }
+:is(.single-api-page, .scenario-page) .panel { padding: 18px; border-radius: 8px; margin-bottom: 16px; }
+:is(.single-api-page, .scenario-page) .panel h2 { font-size: 16px; font-weight: 650; margin-bottom: 14px; }
+:is(.single-api-page, .scenario-page) .field { gap: 5px; margin-bottom: 12px; }
+:is(.single-api-page, .scenario-page) .field label { font-size: 12px; font-weight: 600; color: #475569; }
+:is(.single-api-page, .scenario-page) .field :is(input:not([type="checkbox"]):not([type="radio"]), select) { height: 34px; min-height: 34px; padding: 0 10px; border-radius: 6px; font-size: 13px; }
+:is(.single-api-page, .scenario-page) .field :is(input, select, textarea):focus-visible { outline: 2px solid #bfdbfe; outline-offset: 1px; }
+:is(.single-api-page, .scenario-page) input[type="checkbox"] { appearance: auto; accent-color: #2563eb; width: 15px; height: 15px; min-width: 15px; min-height: 0; margin: 0; padding: 0; flex: none; }
+:is(.single-api-page, .scenario-page) label.unique-field-option { font-size: 12px; font-weight: 400; color: #475569; gap: 7px; }
+:is(.single-api-page, .scenario-page) .muted { font-size: 12px; line-height: 1.55; }
+:is(.single-api-page, .scenario-page) .openapi-url-row > :is(input, button) { height: 34px; min-height: 34px; }
+:is(.single-api-page, .scenario-page) button:not(.api-item) { font-size: 13px; font-weight: 550; border-radius: 6px; }
+:is(.single-api-page, .scenario-page) .api-item { padding: 10px 12px; border-radius: 6px; }
+:is(.single-api-page, .scenario-page) .method { font-size: 11px; font-weight: 700; }
+:is(.single-api-page, .scenario-page) .path-distribution { padding: 12px; border-radius: 8px; margin: 14px 0; }
+:is(.single-api-page, .scenario-page) .path-distribution h3 { font-size: 14px; margin-bottom: 12px; }
+:is(.single-api-page, .scenario-page) .request-preview-code { font-family: var(--test-mono); background: #f8fafc; color: #243247; border-color: #e2e8f0; border-radius: 6px; font-size: 12px; }
+.single-api-page .test-config-column { padding: 14px; border-radius: 8px; }
+.single-api-page .test-config-column > h3 { font-size: 15px; margin-bottom: 14px; }
+.single-api-page .metric strong { font-variant-numeric: tabular-nums; }
+@media (max-width: 480px) { :is(.single-api-page, .scenario-page) .panel { padding: 12px; } }
+
+.openapi-import-tabs { display:flex; gap:6px; margin-bottom:14px; }
+.openapi-import-tabs button:not(.api-item) { padding:7px 12px; border:1px solid #d1d5db; border-radius:6px; background:#fff; color:#475569; font-size:13px; }
+.openapi-import-tabs button[aria-pressed="true"]:not(.api-item) { background:#eff6ff; border-color:#2563eb; color:#2563eb; }
+.field input[type="file"] { height:auto; min-height:34px; padding:6px 10px; }
+
+.single-api-page .live-monitor-grid, .single-api-page .metrics { grid-template-columns: repeat(auto-fit,minmax(140px,1fr)); }
+
+.live-charts-grid > .live-chart-panel { margin: 0; }
+
+.http-analysis { margin:16px 0; padding:14px; border:1px solid #e2e8f0; border-radius:8px; color:#334155; white-space:normal; min-width:0; }
+.http-analysis h3,.http-analysis h4 { margin:12px 0; }
+.http-groups {display:grid;grid-template-columns:repeat(auto-fit,minmax(85px,1fr));gap:8px;}
+.http-groups>div {background:#f8fafc;padding:10px;border-radius:6px;display:grid;gap:4px;}
+.http-groups strong {font-size:18px;}
+.http-status-row {display:grid;grid-template-columns:1fr auto;gap:5px;margin:10px 0;font-size:12px;}
+.http-bar {grid-column:1/-1;background:#e2e8f0;height:7px;border-radius:4px;overflow:hidden;}
+.http-bar>div {height:100%;}
+.http-error-table {width:100%;border-collapse:collapse;font-size:12px;}
+.http-error-table td,.http-error-table th {padding:7px;text-align:left;border-bottom:1px solid #e2e8f0;}
+.http-compare {display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px;}
+.history-page details .http-analysis {min-width:280px;max-width:480px;}

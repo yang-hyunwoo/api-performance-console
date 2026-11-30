@@ -1,7 +1,8 @@
 
 import { NavLink } from "react-router-dom";
 import {
-    LayoutDashboard,
+    FolderOpen,
+    ShieldCheck,
     Zap,
     Workflow,
     History,
@@ -12,7 +13,8 @@ import {
 import "./Sidebar.css";
 
 const menus = [
-    { path: "/dashboard", label: "대시보드", icon: LayoutDashboard },
+    { path: "/projects", label: "프로젝트 관리", icon: FolderOpen },
+    { path: "/projects/auth-profiles", label: "인증 프로필 관리", icon: ShieldCheck },
     { path: "/single", label: "단일 API 테스트", icon: Zap },
     { path: "/scenario", label: "시나리오 테스트", icon: Workflow },
     { path: "/history", label: "테스트 이력", icon: History },
@@ -32,6 +34,7 @@ export default function Sidebar() {
                     <NavLink
                         key={path}
                         to={path}
+                        end
                         className={({ isActive }) =>
                             `sidebar-link ${isActive ? "active" : ""}`
                         }

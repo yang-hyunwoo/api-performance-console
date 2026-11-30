@@ -1,0 +1,41 @@
+.management-page {
+    width: 100%; margin: 0; padding: 0;
+    font: 13px/1.55 "Pretendard", "Noto Sans KR", "Segoe UI", "Malgun Gothic", sans-serif;
+    letter-spacing: normal; text-align: left; color: #243247; color-scheme: light;
+}
+.management-page *, .management-page *::before, .management-page *::after { box-sizing: border-box; }
+.management-page h2, .management-page h3 { font-family: inherit; font-size: 16px; font-weight: 650; line-height: 1.4; letter-spacing: normal; color: #172033; margin: 0 0 8px; }
+.management-page .management-body p, .management-page small { margin: 0; color: #64748b; overflow-wrap: anywhere; }
+.management-page small, .management-page .muted { font-size: 12px; line-height: 1.55; }
+.management-page .management-panel { display: grid; gap: 10px; padding: 18px; margin: 0 0 16px; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; min-width: 0; }
+.management-page label { font-size: 12px; font-weight: 600; color: #475569; }
+.management-page :is(input, select, textarea, button) { font: inherit; letter-spacing: normal; }
+.management-page :is(input:not([type=checkbox]):not([type=radio]), select, textarea) { width: 100%; min-width: 0; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: #172033; padding: 7px 10px; }
+.management-page :is(input:not([type=checkbox]):not([type=radio]), select) { height: 36px; }
+.management-page input[type=file] { height: auto; }
+.management-page :is(input, select, textarea, button, a):focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
+.management-page :is(button:not(.request-secret-toggle), .management-link) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: fit-content; max-width: 100%; min-height: 34px; padding: 6px 12px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: #334155; font: inherit; font-weight: 550; text-decoration: none; cursor: pointer; }
+.management-page :is(button:not(.request-secret-toggle), .management-link):hover:not(:disabled) { background: #f1f5f9; }
+.management-page button.management-primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+.management-page button.management-primary:hover:not(:disabled) { background: #1d4ed8; }
+.management-page button.management-danger { color: #b91c1c; border-color: #fecaca; }
+.management-page button.management-danger:hover:not(:disabled) { background: #fef2f2; }
+.management-page :is(button, input, select, textarea):disabled { opacity: .55; cursor: not-allowed; }
+.management-page .project-service-fields, .management-page .management-profile-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.management-page .project-gateway-toggle { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+.management-page .management-service-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid #e2e8f0; padding: 12px 0; }
+.management-page .management-service-info { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.management-page .management-service-info span { color: #64748b; font-size: 12px; }
+.management-page .management-service-row .project-service-fields { flex-shrink: 0; }
+.management-page .management-empty { padding: 32px 16px; border: 1px dashed #cbd5e1; border-radius: 8px; text-align: center; color: #64748b; }
+.management-page .management-auth-panel { padding: 18px; }
+.management-page .request-headers-editor.path-distribution { padding: 0; margin: 0; border: 0; border-radius: 0; }
+.management-page .request-headers-editor .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.management-page .request-headers-editor h3 { margin: 0 0 16px; }
+.management-page [role=alert] { padding: 10px 12px; border-radius: 6px; background: #f8fafc; color: #334155; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+    .management-page .management-service-row { flex-direction: column; align-items: flex-start; }
+    .management-page .management-panel { padding: 12px; }
+}
+
+.management-page .management-body { width: min(1200px, calc(100% - 40px)); margin: 0 auto; padding: 28px 0 60px; }

@@ -1,6 +1,8 @@
+import { requestHeadersScript } from "./auth/k6-headers.js";
 import type { K6TestConfig } from "./server.js";
 
 export interface ScenarioStep {
+    baseUrl?: string;
     method: K6TestConfig["method"];
     path: string;
     query: Record<string, string>;
@@ -42,13 +44,13 @@ function validateReferences(value: unknown, available: Set<string>): void {
 
 export function parseScenario(
     raw: unknown,
-    isLocalUrl: (url: URL) => boolean,
+    isAllowedTarget: (url: URL) => boolean,
     isValidPath: (path: unknown) => path is string,
     methods: readonly K6TestConfig["method"][],
 ): { baseUrl: string; vus: number; duration: K6TestConfig["duration"]; sleepSeconds: number; steps: ScenarioStep[] } {
     if (!isRecord(raw) || typeof raw.baseUrl !== "string") throw new Error("Base URL을 입력해주세요.");
     const url = new URL(raw.baseUrl);
-    if (!isLocalUrl(url)) throw new Error("로컬 서버만 테스트할 수 있습니다.");
+    if (!isAllowedTarget(url)) throw new Error("허용되지 않은 테스트 Origin입니다. 허용 서버 관리에서 등록해주세요.");
 
     const { vus, duration, sleepSeconds = 0, steps } = raw;
     if (typeof vus !== "number" || !Number.isInteger(vus) || vus < 1 || vus > 1501) {
@@ -88,7 +90,9 @@ export function parseScenario(
                 }
                 available.add(name);
             }
-            return { method, path, query, headers, body, uniqueFields, extract };
+            const target = new URL(typeof step.baseUrl === "string" ? step.baseUrl : url.origin);
+            if (!isAllowedTarget(target) || target.pathname !== "/" || target.search || target.hash) throw new Error("허용되지 않은 단계 Origin입니다.");
+            return { baseUrl: target.origin, method, path, query, headers, body, uniqueFields, extract };
         } catch (error) {
             throw new Error(`단계 ${index + 1}: ${error instanceof Error ? error.message : String(error)}`);
         }
@@ -109,22 +113,25 @@ export function generateScenarioScript(
     return String.raw`
 import { sleep } from "k6";
 import http from "k6/http";
+http.setResponseCallback(http.expectedStatuses({ min: 200, max: 299 }));
 import exec from "k6/execution";
 import { Counter } from "k6/metrics";
 
+const txSuccess = new Counter("transaction_succeeded");
+const txFailure = new Counter("transaction_failed");
 const BASE_URL = ${JSON.stringify(baseUrl)};
 const RUN_ID = ${JSON.stringify(runId)};
 const SLEEP_SECONDS = ${sleepSeconds};
 const STEPS = JSON.parse(${JSON.stringify(JSON.stringify(steps.map(({ headers, ...step }) => step)))});
 const HEADERS = JSON.parse(__ENV.SCENARIO_HEADERS);
-const COMMON_HEADERS = JSON.parse(__ENV.COMMON_REQUEST_HEADERS || "{}");
+${requestHeadersScript}
 const REFERENCE = ${references};
 const OUTCOMES = ${JSON.stringify(stepOutcomes)};
 const counters = STEPS.map((_, index) => Object.fromEntries(
     OUTCOMES.map(outcome => [outcome, new Counter("scenario_step_" + (index + 1) + "_" + outcome)])
 ));
 
-export const options = { vus: ${vus}, duration: ${JSON.stringify(duration)}, maxRedirects: 0 };
+export const options = { vus: ${vus}, duration: ${JSON.stringify(duration)}, maxRedirects: 0, thresholds: { "http_reqs{phase:load}": [], "http_req_duration{phase:load}": [], "http_req_failed{phase:load}": [], "http_reqs{phase:csrf}": [], "http_req_duration{phase:csrf}": [], "http_req_failed{phase:csrf}": [] } };
 
 function getPath(root, path) {
     for (const name of path.split(".")) {
@@ -170,7 +177,10 @@ function resolveBody(value, variables) {
 }
 
 export default function () {
+    let txOk = true;
     const variables = Object.create(null);
+    const jars = Object.create(null);
+    const multiOrigin = STEPS.some(step => (step.baseUrl || BASE_URL) !== BASE_URL);
     for (let index = 0; index < STEPS.length; index++) {
         const step = STEPS[index];
         const outcomes = counters[index];
@@ -185,7 +195,9 @@ export default function () {
             const stepHeaders = Object.fromEntries(Object.entries(HEADERS[index]).map(([key, value]) =>
                 [key.toLowerCase(), resolveText(value, variables)]
             ));
-            const headers = { ...COMMON_HEADERS, ...stepHeaders };
+            const origin = step.baseUrl || BASE_URL;
+            const headers = { ...(origin === BASE_URL ? COMMON_HEADERS : {}), ...stepHeaders };
+            if (multiOrigin && !jars[origin]) jars[origin] = new http.CookieJar();
             if (__ENV.GENERATE_REQUEST_ID === "1" && !Object.hasOwn(stepHeaders, "x-request-id")) {
                 headers["x-request-id"] = crypto.randomUUID();
             }
@@ -203,11 +215,13 @@ export default function () {
                     }
                 }
             }
-            const response = http.request(step.method, BASE_URL + path + (query ? "?" + query : ""),
+            if (origin === BASE_URL || (CSRF && (CSRF.targetOrigins || []).includes(origin))) applyCsrf(step.method, origin, path, headers, multiOrigin ? jars[origin] : http.cookieJar());
+            const response = http.request(step.method, origin + path + (query ? "?" + query : ""),
                 body === null ? null : JSON.stringify(body), {
-                    headers, redirects: 0, responseType: extracted.length ? "text" : "none",
-                    tags: { name: "scenario_step_" + (index + 1) },
+                    headers, ...(multiOrigin ? { jar: jars[origin] } : {}), redirects: 0, responseType: extracted.length ? "text" : "none",
+                    tags: { phase: "load", name: "scenario_step_" + (index + 1) },
                 });
+            checkAuthenticationResponse(response);
             if (response.status < 200 || response.status >= 300) {
                 outcome = "http_failed";
             } else {
@@ -226,11 +240,13 @@ export default function () {
             if (error instanceof MissingVariable) outcome = "skipped";
         } finally {
             if (outcome !== "succeeded") {
+                txOk = false;
                 for (const [name] of extracted) delete variables[name];
             }
             outcomes[outcome].add(1);
         }
     }
+    (txOk ? txSuccess : txFailure).add(1);
     if (SLEEP_SECONDS > 0) sleep(SLEEP_SECONDS);
 }
 `;

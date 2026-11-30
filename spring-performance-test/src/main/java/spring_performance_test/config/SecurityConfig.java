@@ -3,6 +3,7 @@ package spring_performance_test.config;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -31,14 +32,17 @@ public class SecurityConfig {
     }
 
     @Bean
+    @Order(3)
     public SecurityFilterChain securityFilterChain(HttpSecurity http)
             throws Exception {
 
         http .csrf(csrf -> csrf
                 .ignoringRequestMatchers(
-                        "/api/test-data/seed",
+                        "/api/test-data/*",
                         "/api/records",
-                        "/api/records/**"
+                        "/api/records/**",
+                        "/api/test/login",
+                        "/api/jwt/login"
                 )
         ).authorizeHttpRequests(auth -> auth
 
@@ -55,7 +59,7 @@ public class SecurityConfig {
                 )
                 .requestMatchers(
                         HttpMethod.POST,
-                        "/api/test-data/seed"
+                        "/api/test-data/*"
                 )
                 .access((authentication, context) ->
                         new AuthorizationDecision(

@@ -1,3 +1,7 @@
+import { validateCsrfBeforeLoad } from "./auth/preflight.js";
+import { resolveRequestHeaders } from "./auth/request-headers.js";
+import { isAllowedAuthOrigin, prepareCsrf, type CsrfConfig } from "./csrf.js";
+import { isAllowedTarget } from "./target-policy.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, writeFile, readFile, open } from "node:fs/promises";
 import { createReadStream } from "node:fs";
@@ -27,7 +31,42 @@ interface K6Summary {
     metrics?: Record<string, MetricValues>;
 }
 
+type StatusCounts = Record<string, number>;
+interface HttpAnalysis { statuses: StatusCounts; errors: StatusCounts; steps: Record<string, StatusCounts>; }
+function newHttpAnalysis(): HttpAnalysis { return { statuses: {}, errors: {}, steps: {} }; }
+function increment(counts: StatusCounts, key: string, value: number) { counts[key] = (counts[key] ?? 0) + value; }
+function isLoadPoint(data: JsonRecord): boolean { return isRecord(data.tags) && data.tags.phase === "load"; }
+function recordHttp(analysis: HttpAnalysis, data: JsonRecord, value: number): string {
+    const tags = isRecord(data.tags) ? data.tags : {};
+    const raw = String(tags.status ?? "");
+    const status = /^(0|[1-5][0-9]{2})$/.test(raw) ? raw : "unknown";
+    increment(analysis.statuses, status, value);
+    const step = /^scenario_step_([1-9][0-9]?)$/.exec(String(tags.name ?? ""));
+    if (step && Number(step[1]) <= 50) increment(analysis.steps[step[1]] ??= {}, status, value);
+    const errorCode = String(tags.error_code ?? "");
+    if (status === "0" || /^[45]/.test(status)) increment(analysis.errors, status + ":" + (/^[0-9]{1,6}$/.test(errorCode) ? errorCode : "unknown"), value);
+    return status;
+}
+async function readHttpAnalysis(filePath: string): Promise<HttpAnalysis> {
+    const analysis = newHttpAnalysis();
+    const input = createReadStream(filePath, {encoding: "utf8"});
+    const lines = createInterface({input, crlfDelay: Infinity});
+    try { for await (const line of lines) {
+        let item: unknown; try { item = JSON.parse(line); } catch { continue; }
+        if (isRecord(item) && item.type === "Point" && item.metric === "http_reqs" && isRecord(item.data) && typeof item.data.value === "number" && Number.isFinite(item.data.value) && isLoadPoint(item.data)) recordHttp(analysis, item.data, item.data.value);
+    } } finally { lines.close(); input.destroy(); }
+    return analysis;
+}
+
 export interface K6Metrics {
+    csrfRequests?: number;
+    httpAnalysis?: HttpAnalysis;
+    totalTransactions?: number;
+    successfulTransactions?: number;
+    failedTransactions?: number;
+    tps?: number;
+    successfulTps?: number;
+    transactionSuccessRate?: number;
     totalRequests: number;
     rps: number;
     avgResponseTime: number;
@@ -59,7 +98,7 @@ interface CleanupResult {
 
 export interface ThresholdEvaluation {
     status: "PASS" | "FAIL" | "UNAVAILABLE" | "DISABLED";
-    checks: Array<{ key: "p95" | "failureRate" | "rps"; label: string; operator: "<=" | "<" | ">="; target: number; actual: number; passed: boolean }>;
+    checks: Array<{ key: "p95" | "failureRate" | "rps" | "tps"; label: string; operator: "<=" | "<" | ">="; target: number; actual: number; passed: boolean }>;
 }
 
 function evaluateThresholds(config: K6TestConfig, metrics: K6Metrics, available: boolean, cancelled: boolean): ThresholdEvaluation {
@@ -71,6 +110,10 @@ function evaluateThresholds(config: K6TestConfig, metrics: K6Metrics, available:
         { key: "failureRate", label: "HTTP 실패율", operator: "<", target: t.failureRatePercent, actual: metrics.failureRate, passed: metrics.failureRate < t.failureRatePercent },
         { key: "rps", label: "평균 RPS", operator: ">=", target: t.minRps, actual: metrics.rps, passed: metrics.rps >= t.minRps },
     ];
+    if (t.minTps !== undefined) {
+        if (metrics.successfulTps === undefined) return { status: "UNAVAILABLE", checks: [] };
+        checks.push({ key: "tps", label: "성공 TPS", operator: ">=", target: t.minTps, actual: metrics.successfulTps, passed: metrics.successfulTps >= t.minTps });
+    }
     return { status: checks.every(c => c.passed) ? "PASS" : "FAIL", checks };
 }
 
@@ -87,6 +130,7 @@ export interface K6ExecutionResult {
     cleanupResult: CleanupResult;
     stdout: string;
     stderr: string;
+    authenticationError?: string;
     cancelled: boolean;
     scenarioSteps?: Array<Record<typeof stepOutcomes[number], number>>;
 }
@@ -96,6 +140,7 @@ interface CleanupOptions {
     cleanupPath: string;
     ids: string[];
     requestHeaders: Record<string, string>;
+    csrf?: CsrfConfig;
     generateRequestId?: boolean;
     missingIdCount?: number;
     extractionErrorCount?: number;
@@ -109,6 +154,7 @@ interface DeleteOptions {
     cleanupPath: string;
     id: ResourceId;
     requestHeaders: Record<string, string>;
+    csrf?: CsrfConfig;
     generateRequestId?: boolean;
 }
 
@@ -142,11 +188,17 @@ const CLEANUP_ATTEMPTS = 3;
 const MAX_CAPTURED_LOG_LENGTH = 2_000_000;
 
 
+function transactionMetrics(ok: number, fail: number, okRate: number, failRate: number) {
+    const total = ok + fail;
+    return { totalTransactions: total, successfulTransactions: ok, failedTransactions: fail,
+        tps: Number((okRate + failRate).toFixed(2)), successfulTps: Number(okRate.toFixed(2)),
+        transactionSuccessRate: total ? Number((ok / total * 100).toFixed(2)) : undefined };
+}
 function extractMetrics(summary: K6Summary): K6Metrics {
     const metrics = summary.metrics;
-    const requests = metricValues(metrics, "http_reqs");
-    const duration = metricValues(metrics, "http_req_duration");
-    const failed = metricValues(metrics, "http_req_failed");
+    const requests = metricValues(metrics, "http_reqs{phase:load}");
+    const duration = metricValues(metrics, "http_req_duration{phase:load}");
+    const failed = metricValues(metrics, "http_req_failed{phase:load}");
 
     const failureRate =
         failed.rate ??
@@ -159,7 +211,11 @@ function extractMetrics(summary: K6Summary): K6Metrics {
                 : 0
         );
 
+    const ok = metricValues(metrics, "transaction_succeeded");
+    const fail = metricValues(metrics, "transaction_failed");
     return {
+        ...transactionMetrics(ok.count ?? 0, fail.count ?? 0, ok.rate ?? 0, fail.rate ?? 0),
+        csrfRequests: metricValues(metrics, "http_reqs{phase:csrf}").count ?? 0,
         totalRequests: requests.count ?? 0,
         rps: Number(
             (requests.rate ?? 0).toFixed(2)
@@ -186,6 +242,8 @@ async function extractMetricsFromJsonStream(
     elapsedSeconds: number
 ): Promise<K6Metrics | null> {
     let totalRequests = 0;
+    let csrfRequests = 0;
+    let txOk = 0, txFail = 0;
     let durationCount = 0;
     let durationSum = 0;
     let failureCount = 0;
@@ -209,8 +267,12 @@ async function extractMetricsFromJsonStream(
             const value = item.data.value;
             if (typeof value !== "number" || !Number.isFinite(value)) continue;
 
-            if (item.metric === "http_reqs") {
-                totalRequests++;
+            if (item.metric === "http_reqs" && isRecord(item.data.tags) && item.data.tags.phase === "csrf") csrfRequests += value;
+            if (typeof item.metric === "string" && item.metric.startsWith("http_") && !isLoadPoint(item.data)) continue;
+            if (item.metric === "transaction_succeeded") txOk += value;
+            else if (item.metric === "transaction_failed") txFail += value;
+            else if (item.metric === "http_reqs") {
+                totalRequests += value;
             } else if (item.metric === "http_req_duration") {
                 durationCount++;
                 durationSum += value;
@@ -231,13 +293,15 @@ async function extractMetricsFromJsonStream(
         input.destroy();
     }
 
-    if (totalRequests === 0 && durationCount === 0 && failureSamples === 0) {
+    if (totalRequests === 0 && durationCount === 0 && failureSamples === 0 && csrfRequests === 0 && txOk === 0 && txFail === 0) {
         return null;
     }
 
     durations.sort((a, b) => a - b);
     const p95Index = Math.max(0, Math.ceil(durations.length * 0.95) - 1);
     return {
+        ...transactionMetrics(txOk, txFail, txOk / Math.max(elapsedSeconds, .001), txFail / Math.max(elapsedSeconds, .001)),
+        csrfRequests,
         totalRequests,
         rps: Number((totalRequests / Math.max(elapsedSeconds, 0.001)).toFixed(2)),
         avgResponseTime: Number((durationCount ? durationSum / durationCount : 0).toFixed(2)),
@@ -303,15 +367,7 @@ function buildCleanupUrl({
         );
     }
 
-    if (
-        !["localhost", "127.0.0.1"].includes(
-            url.hostname
-        )
-    ) {
-        throw new Error(
-            "로컬 서버만 자동 삭제할 수 있습니다."
-        );
-    }
+    if (!isAllowedTarget(url)) throw new Error("허용되지 않은 자동 삭제 Origin입니다.");
 
     return url;
 }
@@ -322,10 +378,11 @@ class DeleteHttpError extends Error {
 }
 async function deleteResource(options: DeleteOptions): Promise<number> {
     const url = buildCleanupUrl(options);
+    const prepared = await prepareCsrf(options.csrf, "DELETE", url, options.requestHeaders, AbortSignal.timeout(10000));
     const response = await fetch(url, {
         method: "DELETE", redirect: "error",
         headers: {
-            ...options.requestHeaders,
+            ...prepared,
             ...(options.generateRequestId && { "x-request-id": randomUUID() }),
         },
         signal: AbortSignal.timeout(10000),
@@ -357,6 +414,7 @@ async function cleanupCreatedResources({
                                            cleanupPath,
                                            ids,
                                            requestHeaders,
+                                           csrf,
                                            generateRequestId,
                                            missingIdCount = 0,
                                            extractionErrorCount = 0,
@@ -389,6 +447,7 @@ async function cleanupCreatedResources({
                     cleanupPath,
                     id,
                     requestHeaders,
+                    csrf,
                     generateRequestId,
                 });
 
@@ -469,17 +528,23 @@ type ActiveRun = {
     phase: "preparing" | "running" | "cleaning";
     cancelled: boolean;
     child: ChildProcess | null;
+    loginAbort?: AbortController;
+    loadStartedAt?: number;
 };
 
 let activeRun: ActiveRun | null = null;
 
 // SSE subscribers are scoped to the local runner process.
 export interface LiveSnapshot {
+    httpRates?: StatusCounts;
+    scenarioRequestId?: string;
     runId: string;
     phase: "preparing" | "running" | "cleaning";
     cancelled: boolean;
     elapsedSeconds: number;
     totalRequests: number;
+    tps?: number;
+    successfulTps?: number;
     rps: number; // most recent 5-second window
     avgResponseTime: number; // cumulative mean (ms)
     p95ResponseTime: number; // cumulative p95 (ms), sampled for memory safety
@@ -538,7 +603,9 @@ function startLiveMetrics(run: ActiveRun, filePath: string, config: K6TestConfig
     let failedSamples = 0;
     let activeVus: number | null = null;
     const recentRequests: number[] = [];
-    const started = Date.parse(run.startedAt);
+    const httpBuckets = new Map<number, StatusCounts>();
+    let recentTransactions: Array<{time: number; ok: boolean}> = [];
+    const started = run.loadStartedAt ?? Date.parse(run.startedAt);
 
     const handleLine = (line: string) => {
         let entry: unknown;
@@ -546,12 +613,23 @@ function startLiveMetrics(run: ActiveRun, filePath: string, config: K6TestConfig
         if (!isRecord(entry) || entry.type !== "Point" || !isRecord(entry.data)) return;
         const value = entry.data.value;
         if (typeof value !== "number" || !Number.isFinite(value)) return;
-        if (entry.metric === "vus") {
+        if (typeof entry.metric === "string" && entry.metric.startsWith("http_") && !isLoadPoint(entry.data)) return;
+        if (entry.metric === "transaction_succeeded" || entry.metric === "transaction_failed") {
+            const time = Date.parse(String(entry.data.time));
+            recentTransactions.push({time: Number.isFinite(time) ? time : Date.now(), ok: entry.metric === "transaction_succeeded"});
+        } else if (entry.metric === "vus") {
             activeVus = Math.max(0, Math.round(value));
         } else if (entry.metric === "http_reqs") {
-            requests++;
+            requests += value;
             const timestamp = typeof entry.data.time === "string" ? Date.parse(entry.data.time) : NaN;
             recentRequests.push(Number.isFinite(timestamp) ? timestamp : Date.now());
+            const second = Math.floor((Number.isFinite(timestamp) ? timestamp : Date.now()) / 1000);
+            if (second >= Math.floor(Date.now() / 1000) - 5) {
+                const tags = isRecord(entry.data.tags) ? entry.data.tags : {};
+                const status = String(tags.status ?? "");
+                const group = status === "0" ? "network" : /^[1-5][0-9]{2}$/.test(status) ? status[0] + "xx" : "unknown";
+                const bucket = httpBuckets.get(second) ?? {}; increment(bucket, group, value); httpBuckets.set(second, bucket);
+            }
         } else if (entry.metric === "http_req_duration") {
             durationCount++;
             durationSum += value;
@@ -604,15 +682,24 @@ function startLiveMetrics(run: ActiveRun, filePath: string, config: K6TestConfig
         } finally {
             const now = Date.now();
             while (recentRequests.length && recentRequests[0] < now - 5000) recentRequests.shift();
+            recentTransactions = recentTransactions.filter(tx => tx.time >= now - 5000);
             const elapsedSeconds = Math.max(0, (now - started) / 1000);
             // Sort a copy so reservoir replacement does not affect percentile calculation.
+            const httpRates: StatusCounts = {"1xx":0,"2xx":0,"3xx":0,"4xx":0,"5xx":0,network:0,unknown:0};
+            for (const [second, counts] of httpBuckets) {
+                if (second < Math.floor(now / 1000) - 4) { httpBuckets.delete(second); continue; }
+                for (const [key, count] of Object.entries(counts)) increment(httpRates, key, count);
+            }
+            for (const key of Object.keys(httpRates)) httpRates[key] = Number((httpRates[key] / Math.min(5, Math.max(elapsedSeconds, 1))).toFixed(2));
             const sortedDurations = [...liveDurations].sort((a, b) => a - b);
             const p95Index = Math.max(0, Math.ceil(sortedDurations.length * 0.95) - 1);
             const p95ResponseTime = sortedDurations[p95Index] ?? 0;
             if (!stopped) publishK6Metrics({
-                runId: run.runId, phase: run.phase, cancelled: run.cancelled,
+                runId: run.runId, scenarioRequestId: run.scenarioRequestId, phase: run.phase, cancelled: run.cancelled,
                 elapsedSeconds: Number(elapsedSeconds.toFixed(1)),
-                totalRequests: requests,
+                totalRequests: requests, httpRates,
+                tps: Number((recentTransactions.length / Math.min(5, Math.max(elapsedSeconds, 1))).toFixed(2)),
+                successfulTps: Number((recentTransactions.filter(tx => tx.ok).length / Math.min(5, Math.max(elapsedSeconds, 1))).toFixed(2)),
                 rps: Number((recentRequests.length / Math.min(5, Math.max(elapsedSeconds, 1))).toFixed(2)),
                 avgResponseTime: Number((durationCount ? durationSum / durationCount : 0).toFixed(2)),
                 p95ResponseTime: Number(p95ResponseTime.toFixed(2)),
@@ -641,6 +728,7 @@ export function cancelActiveK6Run(scenarioRequestId?: string): "not-running" | "
     if (activeRun.phase === "cleaning") return "cleaning";
     if (activeRun.cancelled) return "already-cancelled";
     activeRun.cancelled = true;
+    activeRun.loginAbort?.abort();
     if (activeRun.child && activeRun.child.exitCode === null) {
         activeRun.child.kill("SIGINT");
         const child = activeRun.child;
@@ -660,7 +748,8 @@ export function executeK6(config: K6TestConfig, scenario?: ScenarioStep[], scena
     activeRun = run;
     return executeK6Internal(config, run, scenario).then(result => {
         try {
-            saveTestRun(config, result, run.startedAt, scenario);
+            const { autoLogin: _autoLogin, sessionLogin: _sessionLogin, ...historyConfig } = config;
+            saveTestRun(historyConfig, result, run.startedAt, scenario);
             return { ...result, historySaved: true };
         } catch (error) {
             console.error("[TEST HISTORY SAVE]", error);
@@ -671,8 +760,36 @@ export function executeK6(config: K6TestConfig, scenario?: ScenarioStep[], scena
     });
 }
 
+// Same-origin session bootstrap. Cookies are scoped by path and expiry.
+function cancelledBeforeStart(runId: string): K6ExecutionResult {
+    return {
+        success: false, executionStatus: "cancelled", thresholdEvaluation: { status: "UNAVAILABLE", checks: [] }, exitCode: null, runId, cancelled: true,
+        metrics: { totalRequests: 0, rps: 0, avgResponseTime: 0, p95ResponseTime: 0, failureRate: 0 },
+        metricsAvailable: false, metricsSource: "none",
+        cleanupResult: { attempted: false, success: null }, stdout: "", stderr: "테스트 시작 전 취소됨",
+    };
+}
+
 async function executeK6Internal(config: K6TestConfig, run: ActiveRun, scenario?: ScenarioStep[]): Promise<K6ExecutionResult> {
     const { runId } = run;
+    let requestHeaders: Record<string, string>;
+    try {
+        if (![config.autoLogin?.baseUrl, config.sessionLogin?.baseUrl, config.sessionLogin?.csrfBaseUrl, config.csrf?.baseUrl].every(isAllowedAuthOrigin)) throw new Error("허용되지 않은 인증 서버입니다.");
+        if (scenario?.some(step => !isAllowedTarget(new URL(step.baseUrl ?? config.baseUrl)))) throw new Error("허용되지 않은 단계 Origin입니다.");
+        if (config.csrf?.targetOrigins?.some(o => !isAllowedAuthOrigin(o))) throw new Error("허용되지 않은 CSRF 대상입니다.");
+        if (config.csrf && scenario?.some(step => Object.keys(step.headers).some(name => ["cookie", config.csrf!.headerName.toLowerCase()].includes(name.toLowerCase())))) throw new Error("시나리오 헤더와 자동 CSRF 설정이 충돌합니다.");
+        const authSteps = scenario?.filter(step => new URL(step.baseUrl ?? config.baseUrl).origin === new URL(config.baseUrl).origin);
+        requestHeaders = await resolveRequestHeaders(config, run, authSteps);
+        try {
+            await validateCsrfBeforeLoad(config, run, requestHeaders, scenario);
+        } catch (error) {
+            throw new Error(`CSRF 사전 검증 실패: ${error instanceof Error ? error.message : "응답 확인 필요"}`);
+        }
+    } catch (error) {
+        if (run.cancelled) return cancelledBeforeStart(runId);
+        throw error;
+    }
+    if (run.cancelled) return cancelledBeforeStart(runId);
     const reportName = generateReportName(config);
 
     const generatedDir = path.join(
@@ -705,13 +822,10 @@ async function executeK6Internal(config: K6TestConfig, run: ActiveRun, scenario?
 
     const metricsPath = path.join(reportsDir, `${reportName}_metrics.jsonl`);
 
-    const requestHeaders = {
-        ...(config.accessToken && { authorization: `Bearer ${config.accessToken}` }),
-        ...Object.fromEntries(Object.entries(config.commonHeaders ?? {}).map(([name, value]) => [name.toLowerCase(), value])),
-    };
+    const { autoLogin: _autoLogin, sessionLogin: _sessionLogin, ...scriptConfig } = config;
     const script = scenario
         ? generateScenarioScript(config.baseUrl, config.vus, config.duration, scenario, runId, config.sleepSeconds)
-        : generateK6Script({ ...config, runId });
+        : generateK6Script({ ...scriptConfig, runId });
 
     await writeFile(
         scriptPath,
@@ -719,12 +833,7 @@ async function executeK6Internal(config: K6TestConfig, run: ActiveRun, scenario?
         "utf8"
     );
 
-    if (run.cancelled) return {
-        success: false, executionStatus: "cancelled", thresholdEvaluation: { status: "UNAVAILABLE", checks: [] }, exitCode: null, runId, cancelled: true,
-        metrics: { totalRequests: 0, rps: 0, avgResponseTime: 0, p95ResponseTime: 0, failureRate: 0 },
-        metricsAvailable: false, metricsSource: "none",
-        cleanupResult: { attempted: false, success: null }, stdout: "", stderr: "테스트 시작 전 취소됨",
-    };
+    if (run.cancelled) return cancelledBeforeStart(runId);
     return new Promise<K6ExecutionResult>((resolve, reject) => {
         const K6_PATH =
             process.env.K6_PATH || "k6";
@@ -746,6 +855,7 @@ async function executeK6Internal(config: K6TestConfig, run: ActiveRun, scenario?
                     ...(scenario && { SCENARIO_HEADERS: JSON.stringify(scenario.map(step => step.headers)) }),
                     ACCESS_TOKEN: "",
                     COMMON_REQUEST_HEADERS: JSON.stringify(requestHeaders),
+                    CSRF_SETTINGS: JSON.stringify(config.csrf ?? null),
                     GENERATE_REQUEST_ID: config.generateRequestId ? "1" : "0",
                     // HTTP debug output can include credentials.
                     K6_HTTP_DEBUG: undefined,
@@ -755,6 +865,7 @@ async function executeK6Internal(config: K6TestConfig, run: ActiveRun, scenario?
 
         run.child = child;
         run.phase = "running";
+        run.loadStartedAt = Date.now();
         const stopLiveMetrics = startLiveMetrics(run, metricsPath, config);
         if (run.cancelled) child.kill("SIGINT");
         let stdout = "";
@@ -897,7 +1008,7 @@ async function executeK6Internal(config: K6TestConfig, run: ActiveRun, scenario?
                             return counts;
                         });
                     }
-                    if (!summary.metrics?.http_reqs) {
+                    if (!summary.metrics?.["http_reqs{phase:load}"] && !summary.metrics?.["http_reqs{phase:csrf}"]) {
                         throw new Error("summary에 http_reqs 메트릭이 없습니다.");
                     }
                     metrics = extractMetrics(summary);
@@ -906,7 +1017,7 @@ async function executeK6Internal(config: K6TestConfig, run: ActiveRun, scenario?
                 } catch (error) {
                     console.warn("[K6 SUMMARY UNAVAILABLE] JSON 스트림으로 복구 시도:", errorMessage(error));
                     try {
-                        const elapsedSeconds = (Date.now() - Date.parse(run.startedAt)) / 1000;
+                        const elapsedSeconds = (Date.now() - (run.loadStartedAt ?? Date.parse(run.startedAt))) / 1000;
                         const partial = await extractMetricsFromJsonStream(metricsPath, elapsedSeconds);
                         if (partial) {
                             metrics = partial;
@@ -921,6 +1032,8 @@ async function executeK6Internal(config: K6TestConfig, run: ActiveRun, scenario?
                     }
                 }
 
+                try { if (metricsAvailable) metrics.httpAnalysis = await readHttpAnalysis(metricsPath); }
+                catch (error) { console.warn("[HTTP ANALYSIS]", errorMessage(error)); }
                 let cleanupResult: CleanupResult = {
                     attempted: false,
                     success: null,
@@ -940,6 +1053,7 @@ async function executeK6Internal(config: K6TestConfig, run: ActiveRun, scenario?
                                 config.cleanupPath,
                                 ids: [...createdIds],
                                 requestHeaders,
+                                csrf: config.csrf,
                                 generateRequestId: config.generateRequestId,
                                 missingIdCount,
                                 extractionErrorCount,
@@ -1002,7 +1116,10 @@ async function executeK6Internal(config: K6TestConfig, run: ActiveRun, scenario?
                     thresholdEvaluation.status = "UNAVAILABLE";
                     thresholdEvaluation.checks = [];
                 }
+                const authMatch = (stderr + "\n" + stdout).match(/AUTH_ABORT: (HTTP (?:401|403)|CSRF HTTP [0-9]+|CSRF request failed|CSRF JSON invalid|CSRF token missing or invalid)/);
+                const authenticationError = authMatch ? `인증/CSRF 오류로 테스트 중단: ${authMatch[1]}` : undefined;
                 resolve({
+                    authenticationError,
                     success: executionStatus === "completed",
                     executionStatus,
                     thresholdEvaluation,
