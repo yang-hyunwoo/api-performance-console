@@ -1,10 +1,12 @@
+import type { MonitoringConfig } from "../lib/api/monitoring-config";
+import { RUNNER_URL } from "../lib/api/runner-url";
 import { create } from 'zustand';
 import type { ApiOperation } from '../types/api';
-const ROOT = 'http://127.0.0.1:4000/api';
+const ROOT = `${RUNNER_URL}/api`;
 export interface Service { id: string; name: string; baseUrl: string; openApiUrl: string; importMode: 'url' | 'json'; source: string; operations: ApiOperation[]; gatewayPrefix?: string; }
 import type { RequestSettings } from '../lib/auth/request-settings';
 export interface AuthProfile { id: string; name: string; settings: Pick<RequestSettings, 'csrf' | 'authMode' | 'generateRequestId'> & { autoLogin: Omit<RequestSettings['autoLogin'], 'body'>; sessionLogin: Omit<RequestSettings['sessionLogin'], 'body'> }; }
-export interface Project { authProfiles?: AuthProfile[]; id: string; name: string; gatewayUrl?: string; services: Service[]; }
+export interface Project { monitoring?: MonitoringConfig; authProfiles?: AuthProfile[]; id: string; name: string; gatewayUrl?: string; services: Service[]; }
 interface Catalog { revision: number; projects: Project[]; }
 interface State extends Catalog { busy: boolean; ready: boolean; error: string; reload: () => Promise<void>; change: (fn: (projects: Project[]) => Project[]) => Promise<void>; }
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

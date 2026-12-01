@@ -1,9 +1,12 @@
+import { assertionScript, parseAssertions, type Assertion } from "./assertions.js";
+import { buildLoadOptions, parseLoadConfig } from "./load-config.js";
+import { buildK6Thresholds, type ThresholdConfig } from "./thresholds.js";
 import { requestHeadersScript } from "./auth/k6-headers.js";
 import { randomUUID } from "node:crypto";
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 export type PathIdMode = "same" | "distributed";
-export type LoadMode = "constant" | "ramping";
+export type LoadMode = "constant" | "ramping" | "spike" | "stress" | "soak" | "arrival" | "ramping-arrival";
 export type QueryValue = string | number | boolean | null | undefined;
 
 export interface K6GeneratorConfig {
@@ -13,6 +16,9 @@ export interface K6GeneratorConfig {
     vus: number;
     duration: string;
     loadMode?: LoadMode;
+    arrivalStartRate?: number;
+    arrivalRate?: number;
+    maxVus?: number;
     rampUpDuration?: string;
     holdDuration?: string;
     rampDownDuration?: string;
@@ -26,7 +32,8 @@ export interface K6GeneratorConfig {
     pathIdMode?: PathIdMode;
     autoCleanup?: boolean;
     cleanupIdField?: string;
-    thresholds?: { enabled: boolean; p95Ms: number; failureRatePercent: number; minRps: number };
+    thresholds?: ThresholdConfig;
+    assertions?: Assertion[];
 }
 
 export function generateK6Script({
@@ -36,6 +43,7 @@ export function generateK6Script({
                                      vus,
                                      duration,
                                      loadMode = "constant",
+                                     arrivalStartRate = 10, arrivalRate = 100, maxVus = 200,
                                      rampUpDuration = "30s",
                                      holdDuration = "30s",
                                      rampDownDuration = "30s",
@@ -49,8 +57,10 @@ export function generateK6Script({
                                      pathIdMode = "same",
                                      autoCleanup = false,
                                      cleanupIdField = "id",
+                                     assertions = [],
                                      thresholds = { enabled: false, p95Ms: 500, failureRatePercent: 1, minRps: 100 },
                                  }: K6GeneratorConfig): string {
+    parseAssertions(assertions);
     const httpMethod = method.toUpperCase();
 
     const allowedMethods: readonly string[] = [
@@ -154,32 +164,8 @@ export function generateK6Script({
         httpMethod === "POST" &&
         autoCleanup === true;
 
-    const allowedStageDurations = ["10s", "30s", "1m", "3m"];
-    if (!isDelete && loadMode === "ramping" &&
-        ![rampUpDuration, holdDuration, rampDownDuration].every(d => allowedStageDurations.includes(d))) {
-        throw new Error("단계별 부하 시간 설정이 올바르지 않습니다.");
-    }
-    const rampingScenario = {
-        executor: "ramping-vus",
-        startVUs: 0,
-        stages: [
-            { duration: rampUpDuration, target: Number(vus) },
-            { duration: holdDuration, target: Number(vus) },
-            { duration: rampDownDuration, target: 0 },
-        ],
-        gracefulRampDown: "5s",
-        gracefulStop: "5s",
-    };
-
-    const k6Thresholds = {
-        "http_reqs{phase:load}": [], "http_req_duration{phase:load}": [], "http_req_failed{phase:load}": [],
-        "http_reqs{phase:csrf}": [], "http_req_duration{phase:csrf}": [], "http_req_failed{phase:csrf}": [],
-        ...(thresholds.enabled ? {
-        "http_req_duration{phase:load}": [`p(95)<=${thresholds.p95Ms}`],
-        "http_req_failed{phase:load}": [`rate<${thresholds.failureRatePercent / 100}`],
-        "http_reqs{phase:load}": [`rate>=${thresholds.minRps}`],
-    } : {}),
-    };
+    const loadOptions = isDelete ? {} : buildLoadOptions(parseLoadConfig({vus,duration,loadMode,rampUpDuration,holdDuration,rampDownDuration,arrivalStartRate,arrivalRate,maxVus,sleepSeconds: loadMode === "arrival" || loadMode === "ramping-arrival" ? 0 : sleepSeconds}));
+    const k6Thresholds = buildK6Thresholds(thresholds);
 
     const options = isDelete
         ? {
@@ -203,6 +189,8 @@ import http from "k6/http";
 http.setResponseCallback(http.expectedStatuses({ min: 200, max: 299 }));
 import { check } from "k6";
 import { Counter } from "k6/metrics";
+${assertionScript}
+const ASSERTIONS = JSON.parse(__ENV.RESPONSE_ASSERTIONS || "[]");
 const txSuccess = new Counter("transaction_succeeded");
 const txFailure = new Counter("transaction_failed");
 import exec from "k6/execution";
@@ -212,17 +200,15 @@ export const options = {
     ${
         isDelete
             ? `scenarios: ${JSON.stringify(options?.scenarios)},`
-            : loadMode === "ramping"
-                ? `scenarios: ${JSON.stringify({ load_test: rampingScenario })},`
-                : `vus: ${Number(vus)},
-    duration: ${JSON.stringify(duration)},`
+            : `...${JSON.stringify(loadOptions)},`
     }
+    summaryTrendStats: ["avg", "min", "med", "max", "p(90)", "p(95)", "p(99)"],
     maxRedirects: 0,
     thresholds: ${JSON.stringify(k6Thresholds)}
 };
 
 const RUN_ID = ${JSON.stringify(runId)};
-const SLEEP_SECONDS = ${JSON.stringify(Number(sleepSeconds))};
+const SLEEP_SECONDS = ${JSON.stringify((loadMode === "arrival" || loadMode === "ramping-arrival") ? 0 : Number(sleepSeconds))};
 const UNIQUE_FIELDS = ${JSON.stringify(validUniqueFields)};
 const BODY_TEMPLATE = ${JSON.stringify(body)};
 
@@ -352,7 +338,8 @@ export default function () {
             r.status >= 200 && r.status < 300
     });
 
-    txOk = success;
+    const assertionsOk = validateResponse(response, ASSERTIONS);
+    txOk = success && assertionsOk;
     // POST 성공 시 생성된 ID 수집
     if (AUTO_CLEANUP && success) {
         const createdId = extractCreatedId(response);

@@ -1,10 +1,17 @@
+import ServerHistoryComparison from "../components/common/ServerHistoryComparison";
+import { RUNNER_URL } from "../lib/api/runner-url";
+import { compareMetric, validMetric } from "../lib/history-comparison";
+import ResultExport from "../components/common/ResultExport";
+import { deleteHistoryRuns } from "../lib/api/history-delete";
+import { Link } from "react-router-dom";
 import PageHeader from "../components/common/PageHeader";
-import { HttpAnalysisPanel, type HttpAnalysis } from "./SingleApiTestPage";
+import { HttpAnalysisPanel } from "../components/common/TestMonitoring";
+import type { HttpAnalysis } from "../types/test-monitoring";
 import { useEffect, useRef, useState } from "react";
 import "./SingleApiTestPage.css";
 import "./TestHistoryPage.css";
 
-const HISTORY_URL = "http://127.0.0.1:4000/api/tests/history";
+const HISTORY_URL = `${RUNNER_URL}/api/tests/history`;
 const dateFormat = new Intl.DateTimeFormat("ko-KR", {
     year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
 });
@@ -28,6 +35,9 @@ interface HistoryRun {
         rps: number;
         tps?: number;
         successfulTps?: number;
+        avgResponseTime?: number;
+        p99ResponseTime?: number;
+        droppedIterations?: number;
         p95ResponseTime: number;
         failureRate: number;
     } | null;
@@ -45,6 +55,15 @@ const compareMetrics = [
     { key: "p95ResponseTime", label: "P95 응답 시간", unit: " ms", deltaUnit: " ms" },
     { key: "failureRate", label: "HTTP 실패율", unit: "%", deltaUnit: "%p" },
 ] as const;
+
+const detailedMetrics = [
+    ...compareMetrics,
+    { key: "avgResponseTime", label: "평균 응답 시간", unit: " ms", deltaUnit: " ms" },
+    { key: "p99ResponseTime", label: "P99 응답 시간", unit: " ms", deltaUnit: " ms" },
+    { key: "droppedIterations", label: "미실행 반복 횟수", unit: " 회", deltaUnit: " 회" },
+] as const;
+const verdictLabels = { improved: "개선", worse: "저하", same: "동일", unavailable: "측정 불가", different: "조건 다름" };
+const signed = (n: number) => (n > 0 ? "+" : "") + (n !== 0 && Math.abs(n) < 0.01 ? n.toExponential(2) : n.toFixed(2));
 
 async function readHistory(before?: number, signal?: AbortSignal, query = "", comparable = false, kind = "", status = ""): Promise<HistoryPage> {
     const url = new URL(HISTORY_URL);
@@ -82,8 +101,8 @@ function runLabel(run: HistoryRun) {
     return `${date} · ${shortRequest}`;
 }
 
-function useRunSearch(query: string, before?: number, enabled = true) {
-    const key = `${before ?? ""}:${query}`;
+function useRunSearch(query: string, before?: number, enabled = true, revision = 0) {
+    const key = `${revision}:${before ?? ""}:${query}`;
     const [result, setResult] = useState<{ key: string; page: HistoryPage | null }>();
     const [recent, setRecent] = useState<{ before?: number; runs: HistoryRun[] }>();
 
@@ -128,6 +147,10 @@ function keepSelected(options: HistoryRun[], selected?: HistoryRun) {
 }
 
 export default function TestHistoryPage() {
+    const [checked, setChecked] = useState<string[]>([]);
+    const [deleting, setDeleting] = useState(false);
+    const [deleteMessage, setDeleteMessage] = useState("");
+    const [revision, setRevision] = useState(0);
     const [runs, setRuns] = useState<HistoryRun[]>([]);
     const [nextBefore, setNextBefore] = useState<number | null>(null);
     const [loading, setLoading] = useState(true);
@@ -147,6 +170,8 @@ export default function TestHistoryPage() {
     const canReset = filtered || Boolean(historyQuery || historyKind || historyStatus);
 
     function applySearch(query: string, kind: string, status: string) {
+        if (deleting) return;
+        setChecked([]);
         requestRef.current?.abort();
         setLoading(true);
         setRuns([]);
@@ -176,10 +201,10 @@ export default function TestHistoryPage() {
                 if (!controller.signal.aborted) setLoading(false);
             });
         return () => requestRef.current?.abort();
-    }, [applied]);
+    }, [applied, revision]);
 
-    const selectedSearch = useRunSearch(selectedQuery.trim());
-    const baselineSearch = useRunSearch(baselineQuery.trim());
+    const selectedSearch = useRunSearch(selectedQuery.trim(), undefined, true, revision);
+    const baselineSearch = useRunSearch(baselineQuery.trim(), undefined, true, revision);
     const initialized = useRef(false);
 
     // Initialize once from the unfiltered history; searches never change selections.
@@ -207,8 +232,32 @@ export default function TestHistoryPage() {
     const baselineMetrics = distinctRuns ? baseline?.metrics : null;
     const selectedMetrics = distinctRuns ? selected?.metrics : null;
 
+    const comparisons = baselineMetrics && selectedMetrics ? detailedMetrics.map(metric => ({
+        ...metric,
+        before: baselineMetrics[metric.key], after: selectedMetrics[metric.key],
+        ...compareMetric(baselineMetrics[metric.key], selectedMetrics[metric.key], ["rps", "tps", "successfulTps"].includes(metric.key), sameConditions),
+    })) : [];
+
+    async function removeChecked() {
+        if (deleting || loading || !checked.length) return;
+        const ids = checked.filter(id => runs.some(run => run.runId === id));
+        if (!ids.length || !window.confirm(`선택한 ${ids.length}건의 이력을 삭제하시겠습니까? 복구할 수 없습니다.`)) return;
+        setDeleting(true);
+        setDeleteMessage("");
+        try {
+            const count = await deleteHistoryRuns(ids);
+            setSelectedRun(previous => previous && ids.includes(previous.runId) ? undefined : previous);
+            setBaselineRun(previous => previous && ids.includes(previous.runId) ? undefined : previous);
+            setChecked([]);
+            setRevision(n => n + 1);
+            setDeleteMessage(`${count}건 삭제 완료`);
+        } catch (error) {
+            setDeleteMessage(error instanceof Error ? error.message : "삭제 실패");
+        } finally { setDeleting(false); }
+    }
+
     async function loadMore() {
-        if (nextBefore === null || loading) return;
+        if (nextBefore === null || loading || deleting) return;
         const controller = new AbortController();
         requestRef.current = controller;
         setLoading(true);
@@ -274,6 +323,7 @@ export default function TestHistoryPage() {
                         {baseline && <p className="muted">기준 실행 · {baseline.target} · {baseline.loadLabel}</p>}
                         {selected && <p className="muted">비교 실행 · {selected.target} · {selected.loadLabel}</p>}
                         {!distinctRuns && <p className="muted">서로 다른 두 실행을 선택하세요.</p>}
+                        {distinctRuns && sameConditions && <p className="muted">저장된 대상·요청 경로·부하 조건이 일치합니다. 요청 본문과 인증 정보는 비교하지 않습니다.</p>}
                         {distinctRuns && baseline && !sameConditions && (
                             <div className="history-comparison-note">
                                 <strong>실행 조건이 다릅니다. 변화량은 수치 차이로만 참고하세요.</strong>
@@ -282,39 +332,37 @@ export default function TestHistoryPage() {
                         )}
                         {baselineMetrics && selectedMetrics && <div className="http-compare"><div><h3>기준 HTTP 분석</h3><HttpAnalysisPanel analysis={baselineMetrics.httpAnalysis}/></div><div><h3>비교 HTTP 분석</h3><HttpAnalysisPanel analysis={selectedMetrics.httpAnalysis}/></div></div>}
                         {baselineMetrics && selectedMetrics && (
-                            <div className="history-table-scroll">
-                                <table className="history-table">
-                                    <thead><tr><th scope="col">지표</th><th scope="col" className="history-metric">기준</th><th scope="col" className="history-metric">비교</th><th scope="col" className="history-metric">변화</th></tr></thead>
-                                    <tbody>
-                                    {compareMetrics.map(metric => {
-                                        const before = baselineMetrics[metric.key];
-                                        const after = selectedMetrics[metric.key];
-                                        const change = before === undefined || after === undefined ? null : Number((after - before).toFixed(2));
-                                        const improved = change !== null && (["rps", "tps", "successfulTps"].includes(metric.key) ? change > 0 : change < 0);
-                                        const changeStyle = !sameConditions || change === null || change === 0 ? "" : improved ? " history-badge--improved" : " history-badge--worse";
-                                        return (
-                                            <tr key={metric.key}>
-                                                <th scope="row">{metric.label}</th>
-                                                <td className="history-metric">{before === undefined ? "—" : before.toFixed(2) + metric.unit}</td>
-                                                <td className="history-metric">{after === undefined ? "—" : after.toFixed(2) + metric.unit}</td>
-                                                <td className="history-metric">
-                                                        <span className={"history-badge" + changeStyle}>
-                                                            {change === null ? "—" : (change > 0 ? "+" : "") + change.toFixed(2) + metric.deltaUnit}
-                                                        </span>
-                                                </td>
-                                            </tr>
-                                        );
-                                    })}
-                                    </tbody>
-                                </table>
+                            <div className="history-comparison-results">
+                                <div className="history-compare-summary" aria-label="지표별 판정 집계">
+                                    {(["improved", "worse", "same", "unavailable", "different"] as const).map(v => (
+                                        <span key={v} className={`history-compare-verdict history-compare-${v}`}>{verdictLabels[v]} {comparisons.filter(c => c.verdict === v).length}개</span>
+                                    ))}
+                                </div>
+                                <p className="muted">증감률 = (비교 − 기준) / 기준 × 100. 기준이 0이면 증감률은 표시하지 않습니다. 실패율의 절대 변화는 %p입니다. 지표별 판정은 전체 성능의 종합 판정이 아닙니다.</p>
+                                <div className="history-table-scroll">
+                                    <table className="history-table">
+                                        <thead><tr><th scope="col">지표</th><th scope="col">기준</th><th scope="col">비교</th><th scope="col">절대 변화</th><th scope="col">증감률</th><th scope="col">판정</th><th scope="col">그래프 (기준 / 비교)</th></tr></thead>
+                                        <tbody>{comparisons.map(c => <tr key={c.key}>
+                                            <th scope="row">{c.label}</th>
+                                            <td className="history-metric">{validMetric(c.before) ? c.before.toFixed(2) + c.unit : "—"}</td>
+                                            <td className="history-metric">{validMetric(c.after) ? c.after.toFixed(2) + c.unit : "—"}</td>
+                                            <td className="history-metric">{c.delta === null ? "—" : signed(c.delta) + c.deltaUnit}</td>
+                                            <td className="history-metric">{c.percent === null ? "—" : signed(c.percent) + "%"}</td>
+                                            <td><span className={`history-compare-verdict history-compare-${c.verdict}`}>{verdictLabels[c.verdict]}</span></td>
+                                            <td>{c.delta === null ? "—" : <div className="history-compare-bars" aria-hidden="true"><div><span style={{width: `${c.beforeWidth}%`}} /></div><div><span style={{width: `${c.afterWidth}%`}} /></div></div>}</td>
+                                        </tr>)}</tbody>
+                                    </table>
+                                </div>
+                                <p className="muted">그래프는 지표별 최댓값 기준으로 표시합니다. 서로 다른 지표의 막대 길이는 비교할 수 없습니다.</p>
                             </div>
                         )}
+                        {baseline && selected && distinctRuns && <ServerHistoryComparison key={`${baseline.runId}:${selected.runId}:${revision}`} baseline={baseline.runId} target={selected.runId} sameConditions={sameConditions}/>}
                     </section>
                 )}
 
                 {
                     <section className="panel" aria-labelledby="history-runs">
-                        <h2 id="history-runs">실행 기록</h2>
+                        <h2 id="history-runs">실행 기록</h2><ResultExport values={checked.length ? runs.filter(r=>checked.includes(r.runId)) : runs} label={checked.length ? "선택 이력 내보내기" : "현재 불러온 이력 내보내기"} disabled={loading || deleting}/>
                         <form className="history-filters" onSubmit={event => {
                             event.preventDefault();
                             applySearch(historyQuery, historyKind, historyStatus);
@@ -354,19 +402,23 @@ export default function TestHistoryPage() {
                         {!loading && !error && runs.length === 0 && (
                             <p className="history-empty">{filtered ? "검색 조건에 맞는 실행 기록이 없습니다." : "저장된 실행 기록이 없습니다."}</p>
                         )}
+                        {deleteMessage && <p role="status">{deleteMessage}</p>}
                         {runs.length > 0 && (<>
+                            <div className="history-delete-actions"><span>{checked.length}건 선택</span><button type="button" className="history-delete-button" disabled={!checked.length || loading || deleting} onClick={removeChecked}>{deleting ? "삭제 중…" : "선택 삭제"}</button></div>
                             <div className="history-table-scroll">
                                 <table className="history-table">
                                     <thead><tr>
+                                        <th scope="col"><input type="checkbox" aria-label="표시된 이력 전체 선택" disabled={loading || deleting} checked={runs.length > 0 && runs.every(run => checked.includes(run.runId))} onChange={e => setChecked(e.target.checked ? runs.map(run => run.runId) : [])}/></th>
                                         <th scope="col">실행 시각</th>
                                         <th scope="col">테스트 유형</th>
                                         <th scope="col">대상과 요청</th>
-                                        <th scope="col">상태</th><th scope="col">HTTP 분석</th>
+                                        <th scope="col">상태</th><th scope="col">HTTP 분석</th><th scope="col">상세</th>
                                         {compareMetrics.map(metric => <th key={metric.key} scope="col" className="history-metric">{metric.label}</th>)}
                                     </tr></thead>
                                     <tbody>
                                     {runs.map(run => (
                                         <tr key={run.runId}>
+                                            <td><input type="checkbox" aria-label={`${run.runId} 선택`} disabled={loading || deleting} checked={checked.includes(run.runId)} onChange={e => setChecked(previous => e.target.checked ? [...previous, run.runId] : previous.filter(id => id !== run.runId))}/></td>
                                             <td>
                                                 <time dateTime={run.startedAt}>
                                                     {dateOnly.format(new Date(run.startedAt))}
@@ -382,6 +434,7 @@ export default function TestHistoryPage() {
                                             </th>
                                             <td><span className={`history-badge history-badge--${run.status}`}>{statusLabels[run.status]}</span></td>
                                             <td><details><summary>응답 분석</summary><HttpAnalysisPanel analysis={run.metrics?.httpAnalysis}/></details></td>
+                                            <td><Link className="history-detail-link" to={`/history/${encodeURIComponent(run.runId)}`}>상세 보기</Link></td>
                                             {compareMetrics.map(metric => (
                                                 <td key={metric.key} className="history-metric">{run.metrics?.[metric.key] === undefined ? "—" : run.metrics[metric.key]!.toFixed(2) + metric.unit}</td>
                                             ))}
@@ -391,7 +444,7 @@ export default function TestHistoryPage() {
                                 </table>
                             </div>
                             {nextBefore !== null && (
-                                <button className="history-more" type="button" disabled={loading} onClick={loadMore}>
+                                <button className="history-more" type="button" disabled={loading || deleting} onClick={loadMore}>
                                     {loading ? "불러오는 중…" : "이전 기록 더 보기"}
                                 </button>
                             )}

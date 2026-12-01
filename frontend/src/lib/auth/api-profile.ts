@@ -15,5 +15,5 @@ export function writeApiProfile(key: string, id: string) {
     else localStorage.removeItem(storageKey(key));
 }
 export function profileSettings(profile: AuthProfile): RequestSettings {
-    return { ...emptySettings, ...profile.settings, autoLogin: { ...profile.settings.autoLogin, body: "" }, sessionLogin: { ...profile.settings.sessionLogin, body: "" } };
+    return { ...emptySettings, ...profile.settings, autoLogin: { ...profile.settings.autoLogin, body: profile.settings.autoLogin.bodyTemplate ?? "" }, sessionLogin: { ...profile.settings.sessionLogin, body: profile.settings.sessionLogin.bodyTemplate ?? "" } };
 }

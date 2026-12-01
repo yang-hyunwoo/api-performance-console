@@ -1,3 +1,4 @@
+import { parseMonitoringConfig } from "./monitoring-config.js";
 import { validateProfiles } from "./auth/profiles.js";
 import { mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import path from 'node:path';
@@ -22,6 +23,7 @@ export function saveProjects(raw: unknown) {
         if (p.gatewayUrl !== undefined && !url(p.gatewayUrl, true)) {
             throw new Error('Gateway URL은 HTTP(S) Origin이어야 합니다.');
         }
+        if (p.monitoring !== undefined) p.monitoring = parseMonitoringConfig(p.monitoring);
         if (p.authProfiles !== undefined) validateProfiles(p.authProfiles);
         names.add(p.name); const serviceNames = new Set<string>();
         for (const s of p.services) {

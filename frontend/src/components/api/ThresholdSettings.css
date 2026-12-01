@@ -1,0 +1,129 @@
+
+/* ========================================
+   Threshold Configuration
+======================================== */
+
+.threshold-config {
+    margin: 20px 0;
+    padding: 18px;
+
+    border: 1px solid #dbe4f0;
+    border-radius: 12px;
+    background: #f8fafc;
+
+    min-width: 0;
+}
+
+
+/* ========================================
+   Threshold Toggle
+======================================== */
+
+.threshold-config .threshold-toggle {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+
+    cursor: pointer;
+    color: #172033;
+    font-size: 14px;
+}
+
+.threshold-config .threshold-toggle input[type="checkbox"] {
+    appearance: auto;
+
+    width: 17px;
+    height: 17px;
+    min-width: 17px;
+
+    margin: 0;
+    padding: 0;
+
+    accent-color: #2563eb;
+    flex: none;
+}
+
+
+/* ========================================
+   Threshold Grid Layout
+======================================== */
+
+.threshold-config .threshold-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+
+    margin-top: 14px;
+}
+
+
+/* ========================================
+   Threshold Fields
+======================================== */
+
+.threshold-config .threshold-field {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+
+    min-width: 0;
+}
+
+.threshold-config .threshold-field label {
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.4;
+
+    overflow-wrap: anywhere;
+}
+
+.threshold-config .threshold-field input {
+    width: 100%;
+    min-width: 0;
+    height: 42px;
+
+    box-sizing: border-box;
+    padding: 8px 10px;
+
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: #ffffff;
+
+    font: inherit;
+    color: #172033;
+}
+
+
+/* ========================================
+   Disabled State
+======================================== */
+
+.threshold-config input:disabled {
+    opacity: 0.65;
+    cursor: not-allowed;
+}
+
+
+/* ========================================
+   Nested Threshold Toggle
+======================================== */
+
+.threshold-config .threshold-field .threshold-toggle input {
+    width: 17px;
+    height: 17px;
+}
+
+
+/* ========================================
+   Responsive Layout
+======================================== */
+
+@media (max-width: 700px) {
+    .threshold-config {
+        padding: 14px;
+    }
+
+    .threshold-config .threshold-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}

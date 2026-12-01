@@ -1,7 +1,11 @@
+import { parseLoadConfig, buildLoadOptions, type LoadConfig } from "./load-config.js";
+import { assertionScript, parseAssertions, type Assertion } from "./assertions.js";
+import { buildK6Thresholds } from "./thresholds.js";
 import { requestHeadersScript } from "./auth/k6-headers.js";
-import type { K6TestConfig } from "./server.js";
+import type { K6TestConfig } from "./test-config.js";
 
 export interface ScenarioStep {
+    assertions?: Assertion[];
     baseUrl?: string;
     method: K6TestConfig["method"];
     path: string;
@@ -47,21 +51,13 @@ export function parseScenario(
     isAllowedTarget: (url: URL) => boolean,
     isValidPath: (path: unknown) => path is string,
     methods: readonly K6TestConfig["method"][],
-): { baseUrl: string; vus: number; duration: K6TestConfig["duration"]; sleepSeconds: number; steps: ScenarioStep[] } {
+): LoadConfig & { baseUrl: string; steps: ScenarioStep[] } {
     if (!isRecord(raw) || typeof raw.baseUrl !== "string") throw new Error("Base URL을 입력해주세요.");
     const url = new URL(raw.baseUrl);
     if (!isAllowedTarget(url)) throw new Error("허용되지 않은 테스트 Origin입니다. 허용 서버 관리에서 등록해주세요.");
 
-    const { vus, duration, sleepSeconds = 0, steps } = raw;
-    if (typeof vus !== "number" || !Number.isInteger(vus) || vus < 1 || vus > 1501) {
-        throw new Error("VU는 1~1501 사이의 정수여야 합니다.");
-    }
-    if (duration !== "10s" && duration !== "30s" && duration !== "1m" && duration !== "3m") {
-        throw new Error("실행 시간을 확인해주세요.");
-    }
-    if (typeof sleepSeconds !== "number" || !Number.isFinite(sleepSeconds) || sleepSeconds < 0 || sleepSeconds > 10) {
-        throw new Error("반복 사이 대기 시간은 0~10초로 입력해주세요.");
-    }
+    const load = parseLoadConfig(raw);
+    const { steps } = raw;
     if (!Array.isArray(steps) || steps.length < 1 || steps.length > 50) {
         throw new Error("시나리오에 1~50개 API를 추가해주세요.");
     }
@@ -92,15 +88,15 @@ export function parseScenario(
             }
             const target = new URL(typeof step.baseUrl === "string" ? step.baseUrl : url.origin);
             if (!isAllowedTarget(target) || target.pathname !== "/" || target.search || target.hash) throw new Error("허용되지 않은 단계 Origin입니다.");
-            return { baseUrl: target.origin, method, path, query, headers, body, uniqueFields, extract };
+            return { baseUrl: target.origin, method, path, query, headers, body, uniqueFields, extract, assertions: parseAssertions(step.assertions) };
         } catch (error) {
             throw new Error(`단계 ${index + 1}: ${error instanceof Error ? error.message : String(error)}`);
         }
     });
-    return { baseUrl: url.origin, vus, duration, sleepSeconds, steps: parsedSteps };
+    return { baseUrl: url.origin, ...load, steps: parsedSteps };
 }
 
-export const stepOutcomes = ["succeeded", "http_failed", "extraction_failed", "skipped", "request_failed"] as const;
+export const stepOutcomes = ["succeeded", "http_failed", "extraction_failed", "assertion_failed", "skipped", "request_failed"] as const;
 
 export function generateScenarioScript(
     baseUrl: string,
@@ -109,7 +105,10 @@ export function generateScenarioScript(
     steps: ScenarioStep[],
     runId: string,
     sleepSeconds: number,
+    thresholds: K6TestConfig["thresholds"] = { enabled: false },
+    load: LoadConfig = parseLoadConfig({vus,duration,sleepSeconds}),
 ): string {
+    const k6Thresholds = buildK6Thresholds(thresholds);
     return String.raw`
 import { sleep } from "k6";
 import http from "k6/http";
@@ -117,13 +116,15 @@ http.setResponseCallback(http.expectedStatuses({ min: 200, max: 299 }));
 import exec from "k6/execution";
 import { Counter } from "k6/metrics";
 
+${assertionScript}
 const txSuccess = new Counter("transaction_succeeded");
 const txFailure = new Counter("transaction_failed");
 const BASE_URL = ${JSON.stringify(baseUrl)};
 const RUN_ID = ${JSON.stringify(runId)};
 const SLEEP_SECONDS = ${sleepSeconds};
-const STEPS = JSON.parse(${JSON.stringify(JSON.stringify(steps.map(({ headers, ...step }) => step)))});
+const STEPS = JSON.parse(${JSON.stringify(JSON.stringify(steps.map(({ headers, assertions, ...step }) => step)))});
 const HEADERS = JSON.parse(__ENV.SCENARIO_HEADERS);
+const STEP_ASSERTIONS = JSON.parse(__ENV.RESPONSE_ASSERTIONS || "[]");
 ${requestHeadersScript}
 const REFERENCE = ${references};
 const OUTCOMES = ${JSON.stringify(stepOutcomes)};
@@ -131,7 +132,7 @@ const counters = STEPS.map((_, index) => Object.fromEntries(
     OUTCOMES.map(outcome => [outcome, new Counter("scenario_step_" + (index + 1) + "_" + outcome)])
 ));
 
-export const options = { vus: ${vus}, duration: ${JSON.stringify(duration)}, maxRedirects: 0, thresholds: { "http_reqs{phase:load}": [], "http_req_duration{phase:load}": [], "http_req_failed{phase:load}": [], "http_reqs{phase:csrf}": [], "http_req_duration{phase:csrf}": [], "http_req_failed{phase:csrf}": [] } };
+export const options = { ...${JSON.stringify(buildLoadOptions(load))}, maxRedirects: 0, summaryTrendStats: ["avg", "min", "med", "max", "p(90)", "p(95)", "p(99)"], thresholds: ${JSON.stringify(k6Thresholds)} };
 
 function getPath(root, path) {
     for (const name of path.split(".")) {
@@ -218,12 +219,15 @@ export default function () {
             if (origin === BASE_URL || (CSRF && (CSRF.targetOrigins || []).includes(origin))) applyCsrf(step.method, origin, path, headers, multiOrigin ? jars[origin] : http.cookieJar());
             const response = http.request(step.method, origin + path + (query ? "?" + query : ""),
                 body === null ? null : JSON.stringify(body), {
-                    headers, ...(multiOrigin ? { jar: jars[origin] } : {}), redirects: 0, responseType: extracted.length ? "text" : "none",
+                    headers, ...(multiOrigin ? { jar: jars[origin] } : {}), redirects: 0, responseType: (extracted.length || (STEP_ASSERTIONS[index] || []).some(r => r.kind !== "status")) ? "text" : "none",
                     tags: { phase: "load", name: "scenario_step_" + (index + 1) },
                 });
             checkAuthenticationResponse(response);
+            const assertionsOk = validateResponse(response, STEP_ASSERTIONS[index] || []);
             if (response.status < 200 || response.status >= 300) {
                 outcome = "http_failed";
+            } else if (!assertionsOk) {
+                outcome = "assertion_failed";
             } else {
                 outcome = "succeeded";
                 if (extracted.length) {

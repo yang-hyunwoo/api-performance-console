@@ -1,0 +1,60 @@
+
+/* ========================================
+   Monitoring Target Layout
+======================================== */
+
+.monitoring-targets,
+.monitoring-target-card {
+    display: grid;
+    gap: 10px;
+    min-width: 0;
+    border: 1px solid var(--border-color, #888);
+    border-radius: 8px;
+    padding: 12px;
+}
+
+
+/* ========================================
+   Monitoring Target Fields
+======================================== */
+
+.monitoring-target-card label {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+}
+
+.monitoring-target-card input:not([type="checkbox"]),
+.monitoring-target-card select {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+}
+
+
+/* ========================================
+   Monitoring Target Actions
+======================================== */
+
+.monitoring-target-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.monitoring-target-actions label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+
+/* ========================================
+   Monitoring Target Description
+======================================== */
+
+.monitoring-target-card small {
+    overflow-wrap: anywhere;
+}

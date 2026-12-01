@@ -1,3 +1,49 @@
+
+/* ========================================
+   Authentication Editor
+======================================== */
+
+.request-headers-editor.path-distribution {
+    padding: 16px;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    background: #ffffff;
+}
+
+
+/* ========================================
+   Common Fields
+======================================== */
+
+.request-headers-editor .field {
+    gap: 6px;
+    margin-bottom: 14px;
+    min-width: 0;
+}
+
+.request-headers-editor .field input:not([type="checkbox"]),
+.request-headers-editor .field select {
+    height: 38px;
+    border-radius: 6px;
+    box-sizing: border-box;
+    min-width: 0;
+}
+
+.request-headers-editor input[type="checkbox"] {
+    appearance: auto;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    accent-color: #2563eb;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+
+/* ========================================
+   Request Header Layout
+======================================== */
+
 .request-headers-editor .request-header-row {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
@@ -19,12 +65,17 @@
     margin: 0 0 16px;
 }
 
+
+/* ========================================
+   Request Header Buttons
+======================================== */
+
 .request-headers-editor button.request-header-button {
     min-height: 38px;
     padding: 7px 10px;
     border: 1px solid #cbd5e1;
     border-radius: 8px;
-    background: #fff;
+    background: #ffffff;
     color: #334155;
     font-size: 13px;
     white-space: nowrap;
@@ -43,17 +94,11 @@
     background: #fef2f2;
 }
 
-@media (max-width: 640px) {
-    .request-headers-editor .request-header-row {
-        grid-template-columns: minmax(0, 1fr);
-    }
 
-    .request-headers-editor .request-header-row button {
-        justify-self: start;
-    }
-}
+/* ========================================
+   Secret Input
+======================================== */
 
-/* 인증 정보 입력창 */
 .request-headers-editor .request-secret-input {
     position: relative;
     display: flex;
@@ -70,19 +115,23 @@
     box-sizing: border-box;
 }
 
-/* 인증 정보 표시 및 숨김 버튼 */
+
+/* ========================================
+   Secret Visibility Toggle
+======================================== */
+
 .request-headers-editor .request-secret-input .request-secret-toggle {
     position: absolute;
     top: 50%;
-    right: 6px;
+    right: 4px;
     transform: translateY(-50%);
 
     display: inline-flex;
     align-items: center;
     justify-content: center;
 
-    width: 32px;
-    height: 32px;
+    width: 26px;
+    height: 26px;
     padding: 0;
 
     border: none;
@@ -91,7 +140,9 @@
     color: #64748b;
 
     cursor: pointer;
-    transition: background-color 0.15s, color 0.15s;
+    transition:
+            background-color 0.15s,
+            color 0.15s;
 }
 
 .request-headers-editor .request-secret-input .request-secret-toggle:hover {
@@ -119,21 +170,11 @@
     display: none;
 }
 
-/* 인증 설정: 중첩 카드 대신 구분선 사용 */
-.request-headers-editor.path-distribution {
-    background: #fff;
-    border: 1px solid #e2e8f0;
-    border-radius: 10px;
-    padding: 16px;
-}
-.request-headers-editor .field { gap: 6px; margin-bottom: 14px; min-width: 0; }
-.request-headers-editor .field input:not([type="checkbox"]),
-.request-headers-editor .field select {
-    height: 38px;
-    border-radius: 6px;
-    box-sizing: border-box;
-    min-width: 0;
-}
+
+/* ========================================
+   Auto Login Settings
+======================================== */
+
 .request-headers-editor .request-auto-login {
     padding: 14px 0 0;
     margin: 0 0 16px;
@@ -142,6 +183,12 @@
     background: transparent;
     min-width: 0;
 }
+
+
+/* ========================================
+   Login Path
+======================================== */
+
 .request-headers-editor .request-login-path,
 .request-headers-editor .request-login-body-label {
     display: flex;
@@ -149,54 +196,100 @@
     gap: 8px;
     min-width: 0;
 }
+
 .request-headers-editor .request-login-path span {
     flex-shrink: 0;
-    padding: 0 8px;
+    padding: 0 4px;
     color: #92400e;
     font-size: 12px;
-    font-weight: 700;
+    font-weight: 600;
 }
-.request-headers-editor .request-login-path input { flex: 1; min-width: 0; }
-.request-headers-editor .request-login-body-label { justify-content: space-between; flex-wrap: wrap; }
+
+.request-headers-editor .request-login-path input {
+    flex: 1;
+    min-width: 0;
+}
+
+
+/* ========================================
+   Login Request Body
+======================================== */
+
+.request-headers-editor .request-login-body-label {
+    justify-content: space-between;
+    flex-wrap: wrap;
+}
+
 .request-headers-editor button.request-body-toggle {
     display: inline-flex;
     align-items: center;
     gap: 5px;
+
     min-height: 26px;
     padding: 3px 6px;
+
     border: 0;
     background: transparent;
     color: #64748b;
     font-size: 12px;
 }
+
+
+/* ========================================
+   Login Body Input
+======================================== */
+
 .request-headers-editor .request-auto-login textarea,
 .request-headers-editor .request-login-body-hidden {
     display: block;
     box-sizing: border-box;
+
     width: 100%;
     padding: 10px 12px;
+
     border: 1px solid #d9e0e9;
     border-radius: 6px;
-    background: #fff;
+    background: #ffffff;
+
     font-size: 13px;
     line-height: 1.55;
 }
+
 .request-headers-editor .request-auto-login textarea {
     min-height: 110px;
+
     font-family: var(--test-mono, Consolas, monospace);
+    font-size: 12px;
+    line-height: 1.6;
+
     resize: vertical;
     color: #0f172a;
     caret-color: #0f172a;
     opacity: 1;
     user-select: text;
 }
+
 .request-headers-editor .request-auto-login textarea:focus {
     outline: none;
     border-color: #2563eb;
-    box-shadow: 0 0 0 2px rgba(37, 99, 235, .08);
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.08);
 }
-.request-headers-editor .request-auto-login textarea:disabled { background: #f1f5f9; cursor: not-allowed; }
-.request-headers-editor .request-login-body-hidden { color: #64748b; overflow-wrap: anywhere; }
+
+.request-headers-editor .request-auto-login textarea:disabled {
+    background: #f1f5f9;
+    cursor: not-allowed;
+}
+
+.request-headers-editor .request-login-body-hidden {
+    color: #64748b;
+    overflow-wrap: anywhere;
+}
+
+
+/* ========================================
+   Login Notices
+======================================== */
+
 .request-headers-editor .request-login-notice,
 .request-headers-editor .request-body-description {
     display: block;
@@ -205,6 +298,16 @@
     line-height: 1.55;
     color: #64748b;
 }
+
+.request-headers-editor .request-body-description {
+    margin: 0 0 6px;
+}
+
+
+/* ========================================
+   Common Header Section
+======================================== */
+
 .request-headers-editor .request-common-header-title {
     margin: 16px 0 12px;
     padding-top: 14px;
@@ -212,74 +315,208 @@
     font-size: 13px;
     font-weight: 600;
 }
+
+
+/* ========================================
+   CSRF Settings
+======================================== */
+
 .request-headers-editor .request-csrf-settings {
     border-top: 1px solid #e2e8f0;
     padding-top: 12px;
     margin: 12px 0;
     min-width: 0;
 }
+
 .request-headers-editor .request-csrf-settings > .unique-field-option {
     display: flex;
     align-items: center;
     gap: 8px;
     margin-bottom: 12px;
 }
+
+
+/* ========================================
+   Login Warning
+======================================== */
+
 .request-headers-editor .request-login-warning {
     display: flex;
     align-items: flex-start;
     gap: 8px;
+
     padding: 8px 10px;
     margin: 0 0 12px;
+
     border-left: 2px solid #d97706;
+    border-radius: 0 4px 4px 0;
     background: #fffbeb;
+
     color: #92400e;
     font-size: 12px;
     line-height: 1.5;
 }
-.request-headers-editor .request-login-warning > svg { flex-shrink: 0; margin-top: 1px; width: 15px; height: 15px; }
-.request-headers-editor .request-login-warning p { margin: 3px 0 0; }
-.request-headers-editor .request-login-warning > div { min-width: 0; overflow-wrap: anywhere; }
 
-.request-headers-editor input[type="checkbox"] {
-    width: 16px;
-    height: 16px;
-    margin: 0;
-    accent-color: #2563eb;
-    cursor: pointer;
+.request-headers-editor .request-login-warning > svg {
     flex-shrink: 0;
+    margin-top: 1px;
+    width: 15px;
+    height: 15px;
+}
+
+.request-headers-editor .request-login-warning p {
+    margin: 3px 0 0;
+}
+
+.request-headers-editor .request-login-warning > div {
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 
-/* Authentication editor: compact controls */
-:is(.single-api-page, .scenario-page) .request-headers-editor.path-distribution { padding: 12px; border-radius: 8px; background: #fff; }
-:is(.single-api-page, .scenario-page) .request-headers-editor .field { margin-bottom: 12px; gap: 5px; }
-:is(.single-api-page, .scenario-page) .request-headers-editor select[id$="-auth-mode"] {
-    width: 100%;
-    max-width: none;
-}
-:is(.single-api-page, .scenario-page) .request-headers-editor .request-header-button { min-height: 34px; padding: 5px 10px; font-size: 12px; }
-:is(.single-api-page, .scenario-page) .request-headers-editor .request-body-toggle { min-height: 24px; padding: 2px 5px; font-size: 12px; }
-.request-headers-editor .request-auto-login textarea { font-family: var(--test-mono, Consolas, monospace); font-size: 12px; line-height: 1.6; }
-.request-headers-editor .request-body-description { margin: 0 0 6px; }
-.request-headers-editor .request-login-path span { font-weight: 600; padding: 0 4px; }
-.request-headers-editor .request-secret-input .request-secret-toggle { width: 26px; height: 26px; right: 4px; }
-.request-headers-editor .request-login-warning { background: #fffbeb; border-radius: 0 4px 4px 0; }
-.request-headers-editor input[type="checkbox"] { appearance: auto; accent-color: #2563eb; }
+/* ========================================
+   Authentication Summary
+======================================== */
 
-.threshold-grid {
-    margin-top: 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-}
 .request-headers-editor .request-auth-summary {
     display: flex;
     flex-direction: column;
     gap: 6px;
+
     padding: 12px;
     margin-bottom: 12px;
+
     border: 1px solid #cbd5e1;
     border-radius: 8px;
 }
-.request-headers-editor .request-auth-summary small { color: #475569; overflow-wrap: anywhere; }
-.request-headers-editor .request-auth-summary button { align-self: flex-start; }
+
+.request-headers-editor .request-auth-summary small {
+    color: #475569;
+    overflow-wrap: anywhere;
+}
+
+.request-headers-editor .request-auth-summary button {
+    align-self: flex-start;
+}
+
+
+/* ========================================
+   Login Template Fields
+======================================== */
+
+.request-headers-editor .login-template-fields {
+    display: grid;
+    gap: 12px;
+
+    padding: 14px;
+    border: 1px solid #dbe3ed;
+    border-radius: 8px;
+
+    min-width: 0;
+}
+
+.request-headers-editor .login-template-fields .field {
+    margin: 0;
+    min-width: 0;
+}
+
+.request-headers-editor .login-template-fields input {
+    width: 100%;
+    box-sizing: border-box;
+}
+
+
+/* ========================================
+   Login Verification
+======================================== */
+
+.login-verification {
+    display: grid;
+    gap: 12px;
+
+    padding: 16px;
+    margin-top: 16px;
+
+    border: 1px solid #d9e0e9;
+    border-radius: 8px;
+}
+
+.login-verification h4 {
+    margin: 0;
+}
+
+.login-verification > button {
+    justify-self: start;
+}
+
+.login-verification-success {
+    color: #15803d;
+    overflow-wrap: anywhere;
+}
+
+
+/* ========================================
+   Threshold Layout
+======================================== */
+
+.threshold-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin-top: 12px;
+}
+
+
+/* ========================================
+   Compact Authentication Editor
+
+   단일 API 테스트 / 시나리오 테스트
+======================================== */
+
+:is(.single-api-page, .scenario-page)
+.request-headers-editor.path-distribution {
+    padding: 12px;
+    border-radius: 8px;
+    background: #ffffff;
+}
+
+:is(.single-api-page, .scenario-page)
+.request-headers-editor .field {
+    margin-bottom: 12px;
+    gap: 5px;
+}
+
+:is(.single-api-page, .scenario-page)
+.request-headers-editor select[id$="-auth-mode"] {
+    width: 100%;
+    max-width: none;
+}
+
+:is(.single-api-page, .scenario-page)
+.request-headers-editor .request-header-button {
+    min-height: 34px;
+    padding: 5px 10px;
+    font-size: 12px;
+}
+
+:is(.single-api-page, .scenario-page)
+.request-headers-editor .request-body-toggle {
+    min-height: 24px;
+    padding: 2px 5px;
+    font-size: 12px;
+}
+
+
+/* ========================================
+   Responsive Layout
+======================================== */
+
+@media (max-width: 640px) {
+    .request-headers-editor .request-header-row {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .request-headers-editor .request-header-row button {
+        justify-self: start;
+    }
+}

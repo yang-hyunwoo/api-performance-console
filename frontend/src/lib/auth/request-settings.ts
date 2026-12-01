@@ -1,3 +1,4 @@
+import { loginTemplateFields, renderLoginTemplate } from "./login-template";
 export type HeaderField = {
     id: string;
     name: string;
@@ -10,6 +11,8 @@ export type AutoLoginSettings = {
     baseUrl?: string;
     path: string;
     body: string;
+    bodyTemplate?: string;
+    templateValues?: Record<string, string>;
     tokenPath: string;
 };
 
@@ -18,6 +21,8 @@ export type SessionLoginSettings = {
     csrfBaseUrl?: string;
     path: string;
     body: string;
+    bodyTemplate?: string;
+    templateValues?: Record<string, string>;
     cookieName: string;
     csrfEnabled: boolean;
     csrfPath: string;
@@ -69,6 +74,8 @@ function validateAutoLogin(login: AutoLoginSettings) {
     try { body = JSON.parse(login.body); } catch {
         throw new Error("로그인 요청 Body는 올바른 JSON이어야 합니다.");
     }
+    function unresolved(v: unknown): boolean { return typeof v === "string" ? /\$\{[A-Za-z_][A-Za-z0-9_]*\}/.test(v) : !!v && typeof v === "object" && Object.values(v).some(unresolved); }
+    if (unresolved(body)) throw new Error("로그인 Body의 템플릿 변수를 실제 값으로 변경해주세요.");
     if (!body || typeof body !== "object" || Array.isArray(body)) {
         throw new Error("로그인 요청 Body는 JSON 객체여야 합니다.");
     }
@@ -94,6 +101,15 @@ function validateSessionLogin(login: SessionLoginSettings) {
 }
 
 export function buildRequestSettings(settings: RequestSettings, gatewayPrefixes: string[] = []) {
+    const resolve = <T extends AutoLoginSettings | SessionLoginSettings>(login: T): T => {
+        if (!login.bodyTemplate) return login;
+        const values = login.templateValues ?? {};
+        const missing = loginTemplateFields(login.bodyTemplate).filter(name => !Object.prototype.hasOwnProperty.call(values, name) || !values[name]);
+        if (missing.length) throw new Error("로그인 필수 입력값: " + missing.join(", "));
+        return { ...login, body: renderLoginTemplate(login.bodyTemplate, values) };
+    };
+    if (settings.authMode === "auto") settings = { ...settings, autoLogin: resolve(settings.autoLogin) };
+    if (settings.authMode === "session") settings = { ...settings, sessionLogin: resolve(settings.sessionLogin) };
     const headers = new Map<string, string>();
     if (settings.csrf.enabled) {
         validateAuthOrigin(settings.csrf.baseUrl);

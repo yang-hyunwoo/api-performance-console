@@ -1,9 +1,40 @@
+import { outcome, type Outcome } from "../lib/api/collections";
+import ArchivedMonitoringPanel from "../components/common/ArchivedMonitoringPanel";
+import type { ArchivedRunMonitoring } from "../lib/server-comparison";
+import PostgresPanel from "../components/common/PostgresPanel";
+import BottleneckPanel from "../components/common/BottleneckPanel";
+import LiveTargetCharts from "../components/common/LiveTargetCharts";
+import TomcatPanel from "../components/common/TomcatPanel";
+import HikariPoolPanel from "../components/common/HikariPoolPanel";
+import CpuThreadPanel from "../components/common/CpuThreadPanel";
+import JvmGcPanel from "../components/common/JvmGcPanel";
+import JvmMemoryPanel from "../components/common/JvmMemoryPanel";
+import { RUNNER_URL } from "../lib/api/runner-url";
+import { useThresholdSettings } from "../lib/api/useThresholdSettings";
+import { useLiveMonitoring } from "../lib/api/useLiveMonitoring";
+import { Metric, LiveVuChart, LiveTrendChart, LiveTpsChart, HttpAnalysisPanel, LiveHttpChart } from "../components/common/TestMonitoring";
+import type { HttpAnalysis } from "../types/test-monitoring";
+import ExecutionLogsPanel, { type ExecutionLogs } from "../components/common/ExecutionLogsPanel";
+import ExecutionEnvironmentPanel, { type ExecutionEnvironment } from "../components/common/ExecutionEnvironmentPanel";
+import {RunRegression} from "../components/common/RegressionPanel";
+import EnvironmentSelector from "../components/api/EnvironmentSelector";
+import { readEnvironments, environmentOrigin, confirmProduction } from "../lib/api/environments";
+import { useActiveTest } from "../lib/api/useActiveTest";
+import ResultExport from "../components/common/ResultExport";
+import LoadSettings from "../components/api/LoadSettings";
+import { SOAK_DURATIONS, LOAD_DURATIONS, type LoadMode } from "../lib/api/load-settings";
+import AssertionSettings from "../components/api/AssertionSettings";
+import { parseAssertions, type Assertion } from "../lib/api/assertions";
+import { restoreThresholds } from "../lib/api/saved-thresholds";
+import ThresholdSettings from "../components/api/ThresholdSettings";
+import { readSingleTests, writeSingleTests, type SavedSingleTest } from "../lib/api/saved-single-tests";
+import { profileSettings } from "../lib/auth/api-profile";
+import { emptySettings } from "../lib/auth/request-settings";
 import PageHeader from "../components/common/PageHeader";
 import { apiProfileKey } from "../lib/auth/api-profile";
 import { resolveRequestTarget, type TargetMode } from "../lib/api/request-target";
 import { useProjectStore } from "../stores/useProjectStore";
 import { Link } from "react-router-dom";
-import { useOpenApiStore } from "../stores/useOpenApiStore";
 import type { MethodFilter, InputValue, JsonValue, ApiOperation } from "../types/api";
 import { buildRequestBody } from "../lib/api/request-body";
 import RequestBodyEditor from "../components/api/RequestBodyEditor";
@@ -12,26 +43,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import './SingleApiTestPage.css'
 
-export interface LiveSnapshot {
-    httpRates?: Record<string, number>;
-    scenarioRequestId?: string;
-    tps?: number;
-    successfulTps?: number;
-    runId: string;
-    phase: "preparing" | "running" | "cleaning";
-    cancelled: boolean;
-    elapsedSeconds: number;
-    totalRequests: number;
-    rps: number;
-    avgResponseTime: number;
-    p95ResponseTime?: number;
-    activeVus?: number | null;
-    targetVus?: number | null;
-    failureRate: number;
-    metricsAvailable: boolean;
-}
-
 interface TestMetrics {
+    assertionPassed?: number; assertionFailed?: number; assertionFailureRate?: number;
+    droppedIterations?: number;
+    iterations?: number;
     csrfRequests?: number;
     httpAnalysis?: HttpAnalysis;
     tps?: number;
@@ -42,6 +57,7 @@ interface TestMetrics {
     rps?: number;
     avgResponseTime?: number;
     p95ResponseTime?: number;
+    p99ResponseTime?: number;
     failureRate?: number;
 }
 
@@ -67,6 +83,10 @@ interface ThresholdEvaluation {
 }
 
 interface TestResult {
+    monitoring?: ArchivedRunMonitoring;
+    executionLogs?: ExecutionLogs | null;
+    executionEnvironment?: ExecutionEnvironment | null;
+    runId?: string;
     authenticationError?: string;
     historySaved?: boolean;
     success: boolean;
@@ -82,18 +102,10 @@ interface ApiErrorResponse {
 }
 
 
-interface MetricProps {
-    label: string;
-    value?: number | null;
-    suffix?: string;
-    responseTime?: boolean;
-}
-
 function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
 
-const RUNNER_URL = "http://127.0.0.1:4000";
 
 const HTTP_METHODS: MethodFilter[] = [
     "ALL",
@@ -117,10 +129,11 @@ function parsePathIds(value: string): string[] {
         .filter(Boolean);
 }
 
-export default function SingleApiTestPage() {
-    const { importMode, setImportMode, openApiUrl, setOpenApiUrl, baseUrl: directBaseUrl, setBaseUrl, operations: directOperations, loading, source, loadOpenApi: loadSharedOpenApi } = useOpenApiStore();
-
-    const { projects, reload, busy: catalogBusy, error: catalogError } = useProjectStore();
+export default function SingleApiTestPage({collectionItem,onCollectionResult}: {collectionItem?: SavedSingleTest;onCollectionResult?: (result:Outcome)=>void} = {}) {
+    const [environments] = useState(readEnvironments);
+    const [environmentId, setEnvironmentId] = useState("");
+    const environment = environments.find(e => e.id === environmentId);
+    const { projects, reload, busy: catalogBusy, ready, error: catalogError } = useProjectStore();
     const [projectId, setProjectId] = useState("");
     const [serviceId, setServiceId] = useState("");
     const [targetMode, setTargetMode] = useState<TargetMode>("direct");
@@ -141,16 +154,16 @@ export default function SingleApiTestPage() {
                     targets.set(item.operation, { ...service, gatewayPrefix: mode === "gateway" ? service.gatewayPrefix : undefined, baseUrl: item.baseUrl, operations: serviceOperations });
                 }
                 return serviceOperations;
-            }) : directOperations;
+            }) : [];
         return { operations, targets };
-    }, [project, serviceId, directOperations, targetMode]);
+    }, [project, serviceId, targetMode]);
     const { operations, targets } = catalog;
     const [searchKeyword, setSearchKeyword] = useState("");
     const [selectedMethod, setSelectedMethod] = useState<MethodFilter>("ALL");
 
     const [selected, setSelected] = useState<ApiOperation | null>(null);
     const selectedService = selected ? targets.get(selected) : undefined;
-    const baseUrl = selectedService?.baseUrl ?? directBaseUrl;
+    const baseUrl = environmentOrigin(environment, selectedService?.baseUrl ?? "");
     const [autoCleanup, setAutoCleanup] = useState(false);
     const [parameters, setParameters] = useState<Record<string, string>>({});
     const [bodyValues, setBodyValues] = useState<Record<string, string>>({});
@@ -161,74 +174,30 @@ export default function SingleApiTestPage() {
     const [pathIdParameter, setPathIdParameter] = useState("");
     const [pathIdsInput, setPathIdsInput] = useState("");
 
+    const [arrivalStartRate,setArrivalStartRate] = useState("10");
+    const [arrivalRate,setArrivalRate] = useState("100");
+    const [arrivalMaxVus,setArrivalMaxVus] = useState("200");
     const [vus, setVus] = useState<number | string>(5);
     const [duration, setDuration] = useState("10s");
-    const [loadMode, setLoadMode] = useState<"constant" | "ramping">("constant");
+    const [loadMode, setLoadMode] = useState<LoadMode>("constant");
     const [rampUpDuration, setRampUpDuration] = useState("30s");
     const [holdDuration, setHoldDuration] = useState("30s");
     const [rampDownDuration, setRampDownDuration] = useState("30s");
     const [sleepSeconds, setSleepSeconds] = useState(0);
-    const [thresholdEnabled, setThresholdEnabled] = useState(false);
-    const [thresholdP95, setThresholdP95] = useState<number | string>(500);
-    const [thresholdFailureRate, setThresholdFailureRate] = useState<number | string>(1);
-    const [thresholdTps, setThresholdTps] = useState("");
-    const [thresholdRps, setThresholdRps] = useState<number | string>(100);
+    const [assertions, setAssertions] = useState<Assertion[]>([]);
+    const { thresholdActive, setThresholdActive, thresholdEnabled, setThresholdEnabled, thresholdAvg, setThresholdAvg, thresholdP99, setThresholdP99, thresholdP95, setThresholdP95, thresholdFailureRate, setThresholdFailureRate, thresholdTps, setThresholdTps, thresholdDropped, setThresholdDropped, thresholdRps, setThresholdRps } = useThresholdSettings();
     const authApiKey = apiProfileKey(project?.id, selectedService?.id, selected?.method, selected?.path, selectedService?.gatewayPrefix);
-    const { settings: requestSettings } = useRequestSettings(baseUrl, project?.id, "test", authApiKey);
+    const { settings: requestSettings, profileId, update: updateAuth } = useRequestSettings(baseUrl, project?.id, "test", authApiKey);
     const [cleanupPath, setCleanupPath] = useState("");
     const [cleanupIdField, setCleanupIdField] = useState("id");
     const [cleanupPathMode, setCleanupPathMode] = useState<"openapi" | "manual">("openapi");
     const [running, setRunning] = useState(false);
-    const [remoteRunning, setRemoteRunning] = useState(false);
+    const activeTest = useActiveTest(RUNNER_URL);
+    const remoteRunning = activeTest.status?.running === true;
+    const submission = useRef(false);
     const [cancelling, setCancelling] = useState(false);
-    const [runPhase, setRunPhase] = useState("");
-    const [live, setLive] = useState<LiveSnapshot | null>(null);
-    const [liveHistory, setLiveHistory] = useState<Array<{time: number; rps: number; tps?: number; successfulTps?: number; avgResponseTime: number | null; p95ResponseTime: number | null; failureRate: number | null; activeVus: number | null; targetVus: number | null}>>([]);
-    const liveRunId = useRef<string | null>(null);
-
-    useEffect(() => {
-        let alive = true;
-        const check = async () => {
-            try {
-                const response = await fetch(`${RUNNER_URL}/api/tests/active`);
-                if (!response.ok) return;
-                const status = await response.json() as { running: boolean; phase?: string };
-                if (alive) {
-                    setRemoteRunning(status.running);
-                    setRunPhase(status.phase ?? "");
-                }
-            } catch { /* 서버 연결이 안 된 경우 기존 오류 처리 유지 */ }
-        };
-        void check();
-        const timer = setInterval(() => void check(), 1000);
-        return () => { alive = false; clearInterval(timer); };
-    }, []);
-
-    useEffect(() => {
-        const events = new EventSource(`${RUNNER_URL}/api/tests/events`);
-        events.onmessage = (event: MessageEvent<string>) => {
-            try {
-                const snapshot = JSON.parse(event.data) as LiveSnapshot | null;
-                if (snapshot && !snapshot.scenarioRequestId && liveRunId.current !== snapshot.runId) {
-                    liveRunId.current = snapshot.runId;
-                    setLiveHistory([]);
-                }
-                if (!snapshot || snapshot.scenarioRequestId) return;
-                setLive(snapshot);
-                if (snapshot?.phase === "running") {
-                    setLiveHistory(previous => [...previous, {
-                        httpRates: snapshot.httpRates, time: snapshot.elapsedSeconds, rps: snapshot.rps, tps: snapshot.tps, successfulTps: snapshot.successfulTps,
-                        avgResponseTime: snapshot.metricsAvailable ? snapshot.avgResponseTime : null,
-                        p95ResponseTime: snapshot.metricsAvailable && typeof snapshot.p95ResponseTime === "number" ? snapshot.p95ResponseTime : null,
-                        failureRate: snapshot.metricsAvailable ? snapshot.failureRate : null,
-                        activeVus: typeof snapshot.activeVus === "number" ? snapshot.activeVus : null,
-                        targetVus: typeof snapshot.targetVus === "number" ? snapshot.targetVus : null,
-                    }].slice(-3600));
-                }
-            } catch { /* Ignore malformed SSE frames */ }
-        };
-        return () => events.close();
-    }, []);
+    const runPhase = activeTest.status?.running ? activeTest.status.phase : "";
+    const { live, liveHistory, serverHistory, targetHistory, resetLive } = useLiveMonitoring(RUNNER_URL, "single");
 
     async function cancelTest() {
         setCancelling(true);
@@ -254,7 +223,7 @@ export default function SingleApiTestPage() {
 
     const isDelete = selectedHttpMethod === "DELETE";
 
-    const deleteOperations = (selectedService?.operations ?? directOperations).filter(
+    const deleteOperations = (selectedService?.operations ?? []).filter(
         (operation) => operation.method.toUpperCase() === "DELETE"
     );
 
@@ -264,7 +233,7 @@ export default function SingleApiTestPage() {
 
     const toSeconds = (value: string) => value.endsWith("m")
         ? Number.parseInt(value, 10) * 60 : Number.parseInt(value, 10);
-    const durationSeconds = loadMode === "ramping" && !isDelete
+    const durationSeconds = loadMode === "spike" && !isDelete ? 2 + toSeconds(holdDuration) : loadMode === "stress" && !isDelete ? 4 * (toSeconds(rampUpDuration) + toSeconds(holdDuration)) + toSeconds(rampDownDuration) : (loadMode === "ramping" || loadMode === "ramping-arrival") && !isDelete
         ? toSeconds(rampUpDuration) + toSeconds(holdDuration) + toSeconds(rampDownDuration)
         : toSeconds(duration);
 
@@ -321,20 +290,8 @@ export default function SingleApiTestPage() {
         setCleanupPath("");
         setCleanupIdField("id");
         setCleanupPathMode("openapi");
-        setLive(null);
-        setLiveHistory([]);
-        liveRunId.current = null;
+        resetLive();
     }, [operations]);
-
-    async function loadOpenApi(file?: File) {
-        setError("");
-        try {
-            await loadSharedOpenApi(file);
-            setProjectId(""); setServiceId("");
-        } catch (e) {
-            setError(errorMessage(e));
-        }
-    }
 
     function selectOperation(operation: ApiOperation) {
         const method = operation.method.toUpperCase();
@@ -352,6 +309,8 @@ export default function SingleApiTestPage() {
             operationPathParameters[0]?.name ??
             "";
 
+        setSavedId("");
+        setAssertions([]);
         setSelected(operation);
         setParameters({});
         setBodyValues({});
@@ -368,11 +327,70 @@ export default function SingleApiTestPage() {
                 : "same"
         );
         setResult(null);
-        setLive(null);
-        setLiveHistory([]);
-        liveRunId.current = null;
+        resetLive();
         setError("");
         setCopied(false);
+    }
+
+    const [savedTests, setSavedTests] = useState(readSingleTests);
+    const [savedId, setSavedId] = useState("");
+    const [savedName, setSavedName] = useState("");
+    const [saveMessage, setSaveMessage] = useState("");
+    const [pendingTest, setPendingTest] = useState<SavedSingleTest | null>(null);
+    const [pendingAuth, setPendingAuth] = useState<SavedSingleTest | null>(null);
+    function saveTest() {
+        if (!selected || !selectedService || !project || !savedName.trim() || running || remoteRunning) return;
+        try {
+            const prefix = selectedService.gatewayPrefix ?? "";
+            const path = prefix ? selected.path.slice(prefix.length) : selected.path;
+            const item: SavedSingleTest = { id: savedId || crypto.randomUUID(), name: savedName.trim(), projectId:project.id, serviceId:selectedService.id, method:selected.method, path, targetMode:project.gatewayUrl ? targetMode : "direct", profileId, vus:Number(vus), duration, loadMode, arrivalStartRate:arrivalStartRate.trim()?Number(arrivalStartRate):NaN,arrivalRate:Number(arrivalRate), maxVus:Number(arrivalMaxVus), rampUpDuration, holdDuration, rampDownDuration, sleepSeconds:loadMode==="arrival"||loadMode==="ramping-arrival"?0:sleepSeconds, thresholdEnabled, thresholdActive, thresholdP95, thresholdAvg, thresholdP99, thresholdFailureRate, thresholdRps, thresholdTps, thresholdDropped, uniqueFields:Object.keys(uniqueFields).filter(k=>uniqueFields[k]) };
+            const next = [...savedTests.filter(x=>x.id!==item.id),item];
+            writeSingleTests(next); setSavedTests(next); setSavedId(item.id); setSaveMessage("저장했습니다. 직접 입력한 요청값, 응답 검증 조건과 자동 정리 설정은 저장하지 않습니다.");
+        } catch(e) { setSaveMessage(e instanceof Error ? e.message : String(e)); }
+    }
+    function loadTest(item: SavedSingleTest) {
+        setAssertions([]);
+        if (running || remoteRunning || catalogBusy || !ready) return;
+        const p = projects.find(p=>p.id===item.projectId);
+        const service = p?.services.find(s=>s.id===item.serviceId);
+        if (!p || !service || !service.operations.some(o=>o.method===item.method && o.path===item.path) || (item.targetMode==="gateway" && !p.gatewayUrl)) { setSaveMessage("현재 프로젝트 명세에서 저장된 API 또는 Gateway를 찾을 수 없습니다."); return; }
+        if (selected && !window.confirm("현재 테스트 설정을 교체할까요?")) return;
+        setProjectId(item.projectId); setServiceId(item.serviceId); setTargetMode(item.targetMode); setPendingTest(item);
+    }
+    useEffect(()=>{
+        if (!pendingTest || projectId!==pendingTest.projectId || serviceId!==pendingTest.serviceId || targetMode!==pendingTest.targetMode) return;
+        const item=pendingTest;
+        const operation=operations.find(o=>{const service=targets.get(o); return service?.id===item.serviceId && o.method===item.method && o.path===(service.gatewayPrefix??"")+item.path;});
+        if (!operation) {setSaveMessage("API 명세가 변경되었습니다."); setPendingTest(null); return;}
+        selectOperation(operation);
+        setUniqueFields(Object.fromEntries((operation.requestBodyFields??[]).filter(f=>item.uniqueFields.includes(f.name)).map(f=>[f.name,true])));
+        setArrivalStartRate(String(item.arrivalStartRate ?? 10)); setArrivalRate(String(item.arrivalRate ?? 100)); setArrivalMaxVus(String(item.maxVus ?? 200)); setVus(item.vus); setDuration(item.duration); setLoadMode(item.loadMode); setRampUpDuration(item.rampUpDuration); setHoldDuration(item.holdDuration); setRampDownDuration(item.rampDownDuration); setSleepSeconds(item.sleepSeconds);
+        const restored = restoreThresholds(item);
+        setThresholdEnabled(restored.thresholdEnabled);
+        setThresholdActive(restored.thresholdActive);
+        setThresholdP95(restored.thresholdP95);
+        setThresholdAvg(restored.thresholdAvg);
+        setThresholdP99(restored.thresholdP99);
+        setThresholdFailureRate(restored.thresholdFailureRate);
+        setThresholdRps(restored.thresholdRps);
+        setThresholdTps(restored.thresholdTps);
+        setThresholdDropped(restored.thresholdDropped);
+
+        setSavedId(item.id); setSavedName(item.name); setPendingTest(null); setPendingAuth(item);
+        setSaveMessage("불러왔습니다. 요청값과 인증 정보를 확인하세요. 자동 정리는 해제되었습니다.");
+    },[pendingTest,projectId,serviceId,targetMode,operations,targets]);
+    useEffect(()=>{
+        if (!pendingAuth || !selected || !baseUrl || projectId!==pendingAuth.projectId || selectedService?.id!==pendingAuth.serviceId || selected.method!==pendingAuth.method || selected.path!==(selectedService.gatewayPrefix??"")+pendingAuth.path) return;
+        const profile=project?.authProfiles?.find(p=>p.id===pendingAuth.profileId);
+        updateAuth(profile ? profileSettings(profile) : {...emptySettings,authMode:"none"},profile?.id??"");
+        if (pendingAuth.profileId && !profile) setSaveMessage("저장된 인증 프로필이 삭제되었습니다. 인증을 다시 선택하세요.");
+        setPendingAuth(null);
+    },[pendingAuth,selected,baseUrl,projectId,selectedService,project,updateAuth]);
+  const collectionLoaded = useRef(false);
+  useEffect(()=>{if(collectionItem && !collectionLoaded.current && ready && !catalogBusy && !running && !remoteRunning){collectionLoaded.current=true;loadTest(collectionItem);}},[collectionItem,ready,catalogBusy,running,remoteRunning]);
+    function deleteTest() {
+        if (!savedId || running || remoteRunning || !window.confirm("저장된 테스트를 삭제할까요?")) return;
+        try {const next=savedTests.filter(x=>x.id!==savedId); writeSingleTests(next); setSavedTests(next); setSavedId(""); setSaveMessage("삭제했습니다.");} catch(e){setSaveMessage(String(e));}
     }
 
     function updateBodyValue(name: string, value: string) {
@@ -502,7 +520,7 @@ export default function SingleApiTestPage() {
     }
 
     async function runTest() {
-        if (!selected || !operations.includes(selected) || running || remoteRunning || loading) {
+        if (!selected || !operations.includes(selected) || submission.current || activeTest.blocked || running || remoteRunning || catalogBusy || !ready) {
             return;
         }
 
@@ -725,24 +743,26 @@ export default function SingleApiTestPage() {
             return;
         }
 
-        if (thresholdEnabled && (
-            !Number.isFinite(Number(thresholdP95)) || Number(thresholdP95) <= 0 || Number(thresholdP95) > 600000 ||
-            !Number.isFinite(Number(thresholdFailureRate)) || Number(thresholdFailureRate) <= 0 || Number(thresholdFailureRate) > 100 ||
-            !Number.isFinite(Number(thresholdRps)) || Number(thresholdRps) <= 0 || Number(thresholdRps) > 1000000
-        )) {
-            setError("성공 조건을 확인해주세요. P95: 0~600000ms, 실패율: 0~100%, RPS: 0~1000000 (모두 0 초과)");
+        if (currentMethod !== "DELETE" && loadMode === "ramping-arrival" && (arrivalStartRate.trim() === "" || !Number.isInteger(Number(arrivalStartRate)) || Number(arrivalStartRate)<0 || Number(arrivalStartRate)>Number(arrivalRate))) { setError("시작 유입률은 0 이상 목표 유입률 이하의 정수여야 합니다."); return; }
+        if (currentMethod !== "DELETE" && (loadMode === "arrival" || loadMode === "ramping-arrival") && (!Number.isInteger(Number(arrivalRate)) || Number(arrivalRate)<1 || Number(arrivalRate)>10000 || !Number.isInteger(Number(arrivalMaxVus)) || Number(arrivalMaxVus)<numericVus || Number(arrivalMaxVus)>1501)) { setError("목표 반복 횟수와 최대 VU를 확인해주세요."); return; }
+        const criteria = [
+            ["avg", thresholdAvg, 600000], ["p99", thresholdP99, 600000], ["p95", thresholdP95, 600000],
+            ["failure", thresholdFailureRate, 100], ["rps", thresholdRps, 1000000], ["tps", thresholdTps, 1000000], ["dropped", thresholdDropped, 1000000000]
+        ] as const;
+        if (thresholdEnabled && (!Object.values(thresholdActive).some(Boolean) || criteria.some(([key,value,max]) => thresholdActive[key] && (String(value).trim() === "" || !Number.isFinite(Number(value)) || (key === "failure" || key === "dropped" ? Number(value)<0 : Number(value)<=0) || Number(value)>max || (key === "dropped" && !Number.isInteger(Number(value))))))) {
+            setError("활성화된 성능 기준을 하나 이상 선택하고 올바른 기준 값을 입력해주세요 (실패율과 미실행 횟수는 0 허용).");
             return;
         }
 
         let target: URL;
         try { target = new URL(baseUrl); } catch { setError("Base URL이 올바르지 않습니다."); return; }
         if (!["localhost", "127.0.0.1", "[::1]"].includes(target.hostname) && !window.confirm(`테스트 권한이 있는 서버인지 확인해주세요.\n대상: ${target.origin}\n실제 부하 및 데이터 변경이 발생할 수 있습니다. 실행하시겠습니까?`)) return;
+        if (!confirmProduction(environment)) return;
+        submission.current = true;
         setRunning(true);
         setError("");
         setResult(null);
-        setLive(null);
-        setLiveHistory([]);
-        liveRunId.current = null;
+        resetLive();
 
         try {
             const response = await fetch(
@@ -753,17 +773,20 @@ export default function SingleApiTestPage() {
                         "Content-Type": "application/json",
                     },
                     body: JSON.stringify({
+                        projectId: project?.id,
                         baseUrl,
                         method: currentMethod,
                         path: resolvedPath,
                         vus: numericVus,
-                        duration,
+                        duration: currentMethod === "DELETE" ? "30s" : duration,
                         loadMode: currentMethod === "DELETE" ? "constant" : loadMode,
+                        ...(currentMethod !== "DELETE" && (loadMode === "arrival" || loadMode === "ramping-arrival") ? {arrivalStartRate:Number(arrivalStartRate),arrivalRate:Number(arrivalRate),maxVus:Number(arrivalMaxVus)} : {}),
                         rampUpDuration,
                         holdDuration,
                         rampDownDuration,
-                        thresholds: { enabled: thresholdEnabled, p95Ms: Number(thresholdP95), failureRatePercent: Number(thresholdFailureRate), minRps: Number(thresholdRps), ...(thresholdTps.trim() ? { minTps: Number(thresholdTps) } : {}) },
-                        sleepSeconds: currentMethod === "DELETE" ? 0 : numericSleepSeconds,
+                        assertions: parseAssertions(assertions),
+                        thresholds: { enabled: thresholdEnabled, ...(thresholdEnabled && thresholdActive.p95 ? {p95Ms:Number(thresholdP95)} : {}), ...(thresholdEnabled && thresholdActive.avg ? {avgMs:Number(thresholdAvg)} : {}), ...(thresholdEnabled && thresholdActive.p99 ? {p99Ms:Number(thresholdP99)} : {}), ...(thresholdEnabled && thresholdActive.failure ? {failureRatePercent:Number(thresholdFailureRate)} : {}), ...(thresholdEnabled && thresholdActive.rps ? {minRps:Number(thresholdRps)} : {}), ...(thresholdEnabled && thresholdActive.tps ? {minTps:Number(thresholdTps)} : {}), ...(thresholdEnabled && thresholdActive.dropped ? {maxDroppedIterations:Number(thresholdDropped)} : {}) },
+                        sleepSeconds: currentMethod === "DELETE" || (loadMode === "arrival" || loadMode === "ramping-arrival") ? 0 : numericSleepSeconds,
                         query: queryParams,
                         requestBody: parsedBody,
                         uniqueFields: enabledUniqueFields,
@@ -791,17 +814,21 @@ export default function SingleApiTestPage() {
             const data = (await response.json()) as TestResult & ApiErrorResponse;
 
             if (!response.ok) {
+                if (response.status === 409) void activeTest.refresh();
                 throw new Error(
                     data.message ?? "테스트 실패"
                 );
             }
 
             setResult(data);
+            onCollectionResult?.(outcome(data));
             if (data.cancelled) setError("사용자 요청으로 테스트가 중단되었습니다. 자동 정리 결과를 확인하세요.");
         } catch (e) {
             setError(errorMessage(e));
         } finally {
+            submission.current = false;
             setRunning(false);
+            void activeTest.refresh();
         }
     }
 
@@ -812,75 +839,38 @@ export default function SingleApiTestPage() {
             <PageHeader title="단일 API 테스트" description="단일 API 성능 테스트 용도 입니다." />
 
             <main className="container main">
+                <EnvironmentSelector items={environments} id={environmentId} onChange={setEnvironmentId} disabled={running || remoteRunning || activeTest.blocked} />
+                <section className="panel saved-single-tests">
+                    <h2>저장된 단일 API 테스트</h2>
+                    <div className="field"><label htmlFor="saved-single-select">테스트 불러오기</label><select id="saved-single-select" value={savedId} disabled={!ready || catalogBusy || running || remoteRunning || !!pendingTest || !!pendingAuth} onChange={e=>{const item=savedTests.find(x=>x.id===e.target.value); if(item) loadTest(item); else setSavedId("");}}><option value="">새 저장 항목</option>{savedTests.map(x=><option key={x.id} value={x.id}>{x.name} · {x.method} {x.path}</option>)}</select></div>
+                    <div className="field"><label htmlFor="saved-single-name">테스트 이름</label><input id="saved-single-name" value={savedName} maxLength={120} disabled={running || remoteRunning} onChange={e=>setSavedName(e.target.value)} placeholder="예: 매장 목록 성능 테스트" /></div>
+                    <div className="saved-single-actions"><button type="button" disabled={!selected || !savedName.trim() || running || remoteRunning || !!pendingTest || !!pendingAuth} onClick={saveTest}>{savedId?"변경사항 저장":"테스트 저장"}</button><button type="button" disabled={!savedId || running || remoteRunning} onClick={()=>setSavedId("")}>다른 이름으로 저장 준비</button><button type="button" disabled={!savedId || running || remoteRunning} onClick={deleteTest}>저장 항목 삭제</button></div>
+                    <small className="muted">브라우저에 저장됩니다. 직접 입력한 요청값, 계정 정보 및 자동 정리 설정은 제외됩니다.</small>
+                    {saveMessage && <p role="status">{saveMessage}</p>}
+                </section>
                 {/* 프로젝트 연결 */}
                 <section className="panel">
-                    <h2>프로젝트 연결</h2>
-
-                    <div className="openapi-import-tabs" role="group" aria-label="명세 불러오기 방식">
-                        <button type="button" aria-pressed={importMode === "url"} disabled={loading || running || remoteRunning} onClick={() => setImportMode("url")}>URL 불러오기</button>
-                        <button type="button" aria-pressed={importMode === "json"} disabled={loading || running || remoteRunning} onClick={() => setImportMode("json")}>JSON Import</button>
-                    </div>
-                    {importMode === "url" ? (
-                        <div className="field">
-                            <label>OpenAPI URL</label>
-
-                            <div className="openapi-url-row">
-                                <input
-                                    value={openApiUrl}
-                                    onChange={(e) =>
-                                        setOpenApiUrl(e.target.value)
-                                    }
-                                    placeholder="http://localhost:8080/v3/api-docs"
-                                />
-
-                                <button
-                                    type="button"
-                                    onClick={() => void loadOpenApi()}
-                                    disabled={loading || running || remoteRunning}
-                                >
-                                    {loading
-                                        ? "불러오는 중..."
-                                        : "API 목록 불러오기"}
-                                </button>
-                            </div>
-                        </div>
-                    ) : (
-                        <div className="field">
-                            <label htmlFor="openapi-json-file">OpenAPI JSON 파일</label>
-                            <input id="openapi-json-file" type="file" accept=".json,application/json" disabled={loading || running || remoteRunning} onChange={event => {
-                                const file = event.currentTarget.files?.[0];
-                                event.currentTarget.value = "";
-                                if (file) void loadOpenApi(file);
-                            }} />
-                            <small className="muted">{loading ? "불러오는 중…" : "OpenAPI 3.0 / 3.1 JSON · 최대 10MB"}</small>
-                        </div>
-                    )}
-                    {importMode === "json" && (
-                        <div className="field">
-                            <label htmlFor="openapi-target">테스트 대상 Base URL</label>
-                            <input id="openapi-target" value={directBaseUrl} disabled={loading || running || remoteRunning} onChange={event => setBaseUrl(event.target.value)} placeholder="http://localhost:8080" />
-                            <small className="muted">HTTP(S) 주소를 입력하세요. 외부 서버는 허용 서버 관리에서 등록해주세요.</small>
-                        </div>
-                    )}
+                    <h2>테스트 대상 선택</h2>
                     <div className="field">
                         <label>프로젝트 / 서비스</label>
-                        <select aria-label="프로젝트 선택" value={projectId} disabled={loading || running || remoteRunning || catalogBusy} onChange={e => { setProjectId(e.target.value); setServiceId(""); setTargetMode("direct"); setSelected(null); }}>
-                            <option value="">직접 불러온 명세</option>
+                        <select aria-label="프로젝트 선택" value={projectId} disabled={catalogBusy || running || remoteRunning} onChange={e => { setProjectId(e.target.value); setServiceId(""); setTargetMode("direct"); setSelected(null); setSavedId(""); }}>
+                            <option value="">프로젝트 선택</option>
                             {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
                         </select>
-                        {project && <select aria-label="서비스 선택" value={serviceId} disabled={loading || running || remoteRunning || catalogBusy} onChange={e => { setServiceId(e.target.value); setSelected(null); }}>
+                        {project && <select aria-label="서비스 선택" value={serviceId} disabled={catalogBusy || running || remoteRunning} onChange={e => { setServiceId(e.target.value); setSelected(null); setSavedId(""); }}>
                             <option value="">전체 서비스</option>
                             {project.services.map(s => <option key={s.id} value={s.id}>{s.name} · {s.baseUrl}</option>)}
                         </select>}
                         {project?.gatewayUrl && (
-                            <select aria-label="호출 방식" value={targetMode} disabled={loading || running || remoteRunning || catalogBusy} onChange={e => { setTargetMode(e.target.value as TargetMode); setSelected(null); }}>
+                            <select aria-label="호출 방식" value={targetMode} disabled={catalogBusy || running || remoteRunning} onChange={e => { setTargetMode(e.target.value as TargetMode); setSelected(null); setSavedId(""); }}>
                                 <option value="direct">서비스 직접 호출</option>
                                 <option value="gateway">API Gateway 경유</option>
                             </select>
                         )}
                         {catalogError && <p role="alert">{catalogError}</p>}
                     </div>
-                    {project ? <p className="muted">{project.name} · API {operations.length}개</p> : source && <p className="muted">공유 명세: {source} · API {operations.length}개 · 대상: {directBaseUrl}</p>}
+                    {project && <p className="muted">{project.name} · API {operations.length}개</p>}
+                    {!catalogBusy && (!ready || !projects.some(p => p.services.some(s => s.operations.length))) && <p className="muted">등록된 API가 없습니다. <Link to="/projects">프로젝트 관리</Link>에서 명세를 등록하세요.</p>}
                 </section>
 
                 <div className="single-api-workspace">
@@ -979,7 +969,7 @@ export default function SingleApiTestPage() {
                             {filteredOperations.length === 0 && (
                                 <p className="muted">
                                     {operations.length === 0
-                                        ? "OpenAPI 명세를 불러오면 API 목록이 표시됩니다."
+                                        ? "프로젝트와 서비스를 선택하면 API 목록이 표시됩니다."
                                         : "검색 결과가 없습니다."}
                                 </p>
                             )}
@@ -1020,7 +1010,7 @@ export default function SingleApiTestPage() {
                                         <RequestHeadersEditor key={authApiKey ?? project?.id ?? "direct"} apiKey={authApiKey} projectId={project?.id} baseUrl={baseUrl} disabled={running || remoteRunning} targetOperations={[selected]} />
                                         <div className="field">
                                             <label>
-                                                Base URL (프로젝트 연결에서 변경)
+                                                Base URL (프로젝트 관리에서 변경)
                                             </label>
 
                                             <input
@@ -1443,176 +1433,44 @@ export default function SingleApiTestPage() {
                                                 )}
                                             </div>
                                         )}
-                                        {!isDelete && (
-                                            <div className="field">
-                                                <label>부하 테스트 방식</label>
-                                                <select value={loadMode} onChange={e => setLoadMode(e.target.value as "constant" | "ramping")}
-                                                        disabled={running || remoteRunning}>
-                                                    <option value="constant">고정 VU</option>
-                                                    <option value="ramping">단계별 부하 (Ramp-up / 유지 / Ramp-down)</option>
-                                                </select>
-                                            </div>
-                                        )}
-                                        {/* VU / Duration */}
-                                        <div className="settings-grid">
-                                            <div className="field">
-                                                <label>
-                                                    가상 사용자 (VU)
-                                                </label>
+                                        <LoadSettings vus={vus} duration={duration} sleepSeconds={sleepSeconds}
+                                            onVusChange={setVus} onDurationChange={setDuration} onSleepChange={setSleepSeconds}
+                                            disabled={running || remoteRunning} maxVus={1501} deleteMode={isDelete}
+                                            arrival={{startRate:arrivalStartRate,onStartRate:setArrivalStartRate,rate:arrivalRate,maxVus:arrivalMaxVus,onRate:setArrivalRate,onMax:setArrivalMaxVus}}
+                                            ramping={{mode:loadMode, rampUpDuration, holdDuration, rampDownDuration, durationSeconds,
+                                                onModeChange:mode=>{setLoadMode(mode); const choices = mode === "soak" ? SOAK_DURATIONS : LOAD_DURATIONS; if (!choices.some(o=>o.value===duration)) setDuration(choices[0].value);}, onRampUpChange:setRampUpDuration, onHoldChange:setHoldDuration, onRampDownChange:setRampDownDuration}} />
 
-                                                <input
-                                                    type="number"
-                                                    min="1"
-                                                    max="1501"
-                                                    value={vus}
-                                                    onChange={(e) =>
-                                                        setVus(e.target.value)
-                                                    }
-                                                    disabled={running}
-                                                />
-                                            </div>
-
-                                            <div className="field">
-                                                <label>
-                                                    {isDelete
-                                                        ? "실행 방식"
-                                                        : loadMode === "ramping" ? "전체 실행 시간" : "실행 시간"}
-                                                </label>
-
-                                                {isDelete ? (
-                                                    <input
-                                                        value="ID별 1회 요청"
-                                                        readOnly
-                                                        className="readonly-input"
-                                                    />
-                                                ) : loadMode === "ramping" ? (
-                                                    <input readOnly className="readonly-input" value={`${durationSeconds}초`} />
-                                                ) : (
-                                                    <select
-                                                        value={duration}
-                                                        onChange={(e) =>
-                                                            setDuration(e.target.value)
-                                                        }
-                                                        disabled={running}
-                                                    >
-                                                        <option value="10s">
-                                                            10초
-                                                        </option>
-
-                                                        <option value="30s">
-                                                            30초
-                                                        </option>
-
-                                                        <option value="1m">
-                                                            1분
-                                                        </option>
-
-                                                        <option value="3m">
-                                                            3분
-                                                        </option>
-                                                    </select>
-                                                )}
-                                            </div>
-                                        </div>
-
-                                        {!isDelete && loadMode === "ramping" && (
-                                            <div className="ramp-stages">
-                                                {([
-                                                    ["Ramp-up", rampUpDuration, setRampUpDuration],
-                                                    ["유지", holdDuration, setHoldDuration],
-                                                    ["Ramp-down", rampDownDuration, setRampDownDuration],
-                                                ] as const).map(([label, value, setter]) => (
-                                                    <div className="field" key={label}>
-                                                        <label>{label}</label>
-                                                        <select value={value} onChange={e => setter(e.target.value)} disabled={running || remoteRunning}>
-                                                            <option value="10s">10초</option>
-                                                            <option value="30s">30초</option>
-                                                            <option value="1m">1분</option>
-                                                            <option value="3m">3분</option>
-                                                        </select>
-                                                    </div>
-                                                ))}
-                                                <small className="muted">0 → 최대 {vus || 0} VU → 유지 → 0 VU (k6 ramping-vus)</small>
-                                            </div>
-                                        )}
-                                        {!isDelete && (
-                                            <div className="field">
-                                                <label>요청 간 대기 시간 (Sleep)</label>
-                                                <select
-                                                    value={sleepSeconds}
-                                                    onChange={(e) => setSleepSeconds(Number(e.target.value))}
-                                                    disabled={running}
-                                                >
-                                                    <option value={0}>0초 — 대기 없이 최대 처리량 측정</option>
-                                                    <option value={0.5}>0.5초</option>
-                                                    <option value={1}>1초</option>
-                                                    <option value={2}>2초</option>
-                                                    <option value={3}>3초</option>
-                                                    <option value={5}>5초</option>
-                                                    <option value={10}>10초</option>
-                                                </select>
-                                                <small className="muted">
-                                                    각 VU가 요청을 완료한 후 다음 요청 전 대기합니다. 기본값은 0초입니다.
-                                                </small>
-                                            </div>
-                                        )}
-
-                                        <div className="threshold-config">
-                                            <label className="threshold-toggle">
-                                                <input type="checkbox" checked={thresholdEnabled} onChange={e => setThresholdEnabled(e.target.checked)} disabled={running || remoteRunning} />
-                                                <strong>성공 조건 (Threshold) 자동 판정</strong>
-                                            </label>
-                                            {thresholdEnabled && (
-                                                <div className="threshold-grid">
-                                                    <div className="field"><label>최소 성공 TPS (선택)</label><input type="number" min="0.01" max="1000000" step="any" value={thresholdTps} onChange={e => setThresholdTps(e.target.value)} /></div>
-                                                    <div className="field">
-                                                        <label>P95 상한 (ms)</label>
-                                                        <input
-                                                            type="number"
-                                                            min="1"
-                                                            max="600000"
-                                                            value={thresholdP95}
-                                                            onChange={(e) => setThresholdP95(e.target.value)}
-                                                            disabled={running || remoteRunning}
-                                                        />
-                                                    </div>
-
-                                                    <div className="field">
-                                                        <label>실패율 상한 (%)</label>
-                                                        <input
-                                                            type="number"
-                                                            min="0.01"
-                                                            max="100"
-                                                            step="0.01"
-                                                            value={thresholdFailureRate}
-                                                            onChange={(e) => setThresholdFailureRate(e.target.value)}
-                                                            disabled={running || remoteRunning}
-                                                        />
-                                                    </div>
-
-                                                    <div className="field">
-                                                        <label>최소 RPS</label>
-                                                        <input
-                                                            type="number"
-                                                            min="0.01"
-                                                            step="0.01"
-                                                            value={thresholdRps}
-                                                            onChange={(e) => setThresholdRps(e.target.value)}
-                                                            disabled={running || remoteRunning}
-                                                        />
-                                                    </div>
-                                                </div>
-                                            )}
-                                        </div>
+                                        <AssertionSettings rules={assertions} onChange={setAssertions} disabled={running || remoteRunning} />
+                                        <ThresholdSettings
+                                            enabled={thresholdEnabled}
+                                            active={thresholdActive}
+                                            onActiveChange={(key, active) => setThresholdActive(old => ({...old,[key]:active}))}
+                                            avg={thresholdAvg}
+                                            p99={thresholdP99}
+                                            onAvgChange={setThresholdAvg}
+                                            onP99Change={setThresholdP99}
+                                            p95={thresholdP95}
+                                            failureRate={thresholdFailureRate}
+                                            rps={thresholdRps}
+                                            tps={thresholdTps}
+                                            dropped={thresholdDropped}
+                                            onDroppedChange={setThresholdDropped}
+                                            disabled={running || remoteRunning}
+                                            onEnabledChange={setThresholdEnabled}
+                                            onP95Change={setThresholdP95}
+                                            onFailureRateChange={setThresholdFailureRate}
+                                            onRpsChange={setThresholdRps}
+                                            onTpsChange={setThresholdTps}
+                                        />
 
                                     </div>
                                 </div>
                                 <button
                                     className="run-button"
-                                    disabled={running || remoteRunning}
+                                    disabled={running || activeTest.blocked}
                                     onClick={runTest}
                                 >
-                                    {running ? "인증 검증 / k6 테스트 실행 중..." : "k6 테스트 실행"}
+                                    {running ? "인증 검증 / k6 테스트 실행 중..." : remoteRunning ? "다른 테스트 실행 중" : !activeTest.available ? "서버 실행 상태 확인 중" : "k6 테스트 실행"}
                                 </button>
                                 {(running || remoteRunning) && (
                                     <>
@@ -1636,7 +1494,7 @@ export default function SingleApiTestPage() {
                                         <button
                                             type="button"
                                             className="run-button cancel-button"
-                                            disabled={cancelling || runPhase === "cleaning"}
+                                            disabled={cancelling || runPhase === "cleaning" || !activeTest.available || !remoteRunning || (activeTest.status?.running && activeTest.status.kind === "scenario")}
                                             onClick={cancelTest}
                                         >
                                             {runPhase === "cleaning"
@@ -1667,6 +1525,9 @@ export default function SingleApiTestPage() {
                             <div className="live-stat"><span>오류율</span><strong>{live?.metricsAvailable ? `${live.failureRate.toFixed(2)}%` : "—"}</strong></div>
                             <div className="live-stat"><span>활성 VU (관측)</span><strong>{typeof live?.activeVus === "number" ? live.activeVus : "—"}</strong></div>
                             <div className="live-stat"><span>목표 VU (설정)</span><strong>{typeof live?.targetVus === "number" ? live.targetVus.toFixed(1) : "—"}</strong></div>
+                            <div className="live-stat"><span>Dropped Iterations (누적)</span><strong style={{color: (live?.droppedIterations ?? 0) > 0 ? "#dc2626" : undefined}}>{live?.droppedIterations ?? "—"}</strong></div>
+                            <div className="live-stat"><span>완료 Iterations (누적)</span><strong>{live?.iterations ?? "—"}</strong></div>
+                            {typeof live?.targetArrivalRate === "number" && <><div className="live-stat"><span>목표 유입률 (iteration/s)</span><strong>{live.targetArrivalRate.toFixed(1)}</strong></div><div className="live-stat"><span>최대 VU (설정)</span><strong>{live.maxVus ?? "—"}</strong></div></>}
                             <div className="live-stat"><span>진행 시간</span><strong>{live ? `${live.elapsedSeconds.toFixed(1)}초` : "—"}</strong></div>
                         </div>
                         <div className="live-charts-grid">
@@ -1753,7 +1614,8 @@ export default function SingleApiTestPage() {
                                 durationSeconds={durationSeconds}
                                 elapsedSeconds={live?.elapsedSeconds ?? 0}
                             />
-                            <LiveTrendChart
+                            <LiveTrendChart title="P99 응답 시간 추이" subtitle="99TH PERCENTILE" unit="ms" color="#9333ea" dataKey="p99ResponseTime" history={liveHistory} durationSeconds={durationSeconds} elapsedSeconds={live?.elapsedSeconds ?? 0} />
+                <LiveTrendChart
                                 title="HTTP 오류율 추이"
                                 subtitle="FAILURE RATE"
                                 unit="%"
@@ -1764,7 +1626,8 @@ export default function SingleApiTestPage() {
                                 elapsedSeconds={live?.elapsedSeconds ?? 0}
                             />
                         </div>
-                        <small className="muted">목표 VU는 설정된 부하 패턴을 기준으로 계산되며, 활성 VU는 실제 측정값입니다. 측정값이 없으면 —로 표시됩니다.</small><br/>
+                        <LiveTargetCharts targets={targetHistory} history={serverHistory} enabled={live?.serverMonitoring} durationSeconds={durationSeconds} elapsedSeconds={live?.elapsedSeconds ?? 0} />
+                <small className="muted">목표 VU는 설정된 부하 패턴을 기준으로 계산되며, 활성 VU는 실제 측정값입니다. 측정값이 없으면 —로 표시됩니다.</small><br/>
                         <small className="muted">RPS·TPS는 최근 5초 기준이며, 평균 응답 시간·P95·오류율은 테스트 시작 이후 누적 통계입니다. 실시간 데이터 반영에는 약간의 지연이 발생할 수 있습니다.</small>
                     </section>
                 )}
@@ -1777,15 +1640,32 @@ export default function SingleApiTestPage() {
                 )}
 
                 {/* 테스트 결과 */}
+                {activeTest.status?.running && activeTest.status.kind === "single" && <ExecutionLogsPanel key={activeTest.status.runId} runId={activeTest.status.runId} baseUrl={RUNNER_URL}/>}
                 {result && (
                     <section className="panel">
-                        <h2>테스트 결과</h2>
-                        {result.historySaved === false && <p className="request-preview-error" role="alert">이번 실행을 테스트 이력에 저장하지 못했습니다.</p>}
+                        <h2>테스트 결과</h2><ResultExport values={[result]} kind="single"/>
+                        <ExecutionEnvironmentPanel environment={result.executionEnvironment}/>
+                <ExecutionLogsPanel logs={result.executionLogs}/>
+                {result.monitoring?.targets !== undefined ? <>
+                    <BottleneckPanel monitoring={result.monitoring} metrics={result.metrics} threshold={result.thresholdEvaluation}/>
+                    <ArchivedMonitoringPanel monitoring={result.monitoring} title="서버 모니터링 결과"/>
+                </> : <>
+                <BottleneckPanel monitoring={result.monitoring} metrics={result.metrics} threshold={result.thresholdEvaluation}/>
+                <JvmMemoryPanel monitoring={result.monitoring}/>
+                <JvmGcPanel gc={result.monitoring?.gc}/>
+                <CpuThreadPanel summary={result.monitoring?.cpuThreads}/>
+                <HikariPoolPanel summary={result.monitoring?.hikari}/>
+                <TomcatPanel summary={result.monitoring?.tomcat}/><PostgresPanel summary={result.monitoring?.postgres}/>
+                </>}
+                {result.historySaved !== false && <RunRegression runId={result.runId}/>}
+                {result.historySaved === false && <p className="request-preview-error" role="alert">이번 실행을 테스트 이력에 저장하지 못했습니다.</p>}
 
                         <div className="metrics">
                             <Metric label="평균 TPS" value={metrics.tps} suffix="tx/s" />
                             <Metric label="성공 TPS" value={metrics.successfulTps} suffix="tx/s" />
                             <Metric label="총 트랜잭션" value={metrics.totalTransactions} suffix="건" />
+                            <Metric label="Dropped Iterations (미실행)" value={metrics.droppedIterations} suffix="회" />
+                            <Metric label="완료 Iterations" value={metrics.iterations} suffix="회" />
                             <Metric label="CSRF 준비 요청 (부하 중)" value={metrics.csrfRequests} suffix="건" />
                             <Metric label="트랜잭션 성공률" value={metrics.transactionSuccessRate} suffix="%" />
                             <Metric
@@ -1814,6 +1694,7 @@ export default function SingleApiTestPage() {
                                 responseTime
                             />
 
+                            <Metric label="P99 응답 시간" value={metrics.p99ResponseTime} suffix="ms" responseTime />
                             <Metric
                                 label="HTTP 실패율"
                                 value={metrics.failureRate}
@@ -1821,6 +1702,7 @@ export default function SingleApiTestPage() {
                             />
                         </div>
 
+                        {metrics.assertionPassed !== undefined && <div className="metrics"><Metric label="응답 검증 성공" value={metrics.assertionPassed} suffix="회"/><Metric label="응답 검증 실패" value={metrics.assertionFailed} suffix="회"/><Metric label="응답 검증 실패율" value={metrics.assertionFailureRate} suffix="%"/></div>}
                         <HttpAnalysisPanel analysis={metrics.httpAnalysis} />
                         <p className="muted">
                             실행 상태:{" "}
@@ -1836,8 +1718,8 @@ export default function SingleApiTestPage() {
                                         {result.thresholdEvaluation.checks.map(check => (
                                             <div className="threshold-check" key={check.key}>
                                                 <span>{check.label}</span>
-                                                <span>목표 {check.operator} {check.target}{check.key === "rps" ? " req/s" : check.key === "p95" ? " ms" : "%"}</span>
-                                                <strong>실제 {check.actual}{check.key === "rps" ? " req/s" : check.key === "p95" ? " ms" : "%"}</strong>
+                                                <span>목표 {check.operator} {check.target}{check.key === "rps" ? " req/s" : ["avg", "p95", "p99"].includes(check.key) ? " ms" : check.key === "tps" ? " tx/s" : check.key === "droppedIterations" ? " 회" : "%"}</span>
+                                                <strong>실제 {check.actual}{check.key === "rps" ? " req/s" : ["avg", "p95", "p99"].includes(check.key) ? " ms" : check.key === "tps" ? " tx/s" : check.key === "droppedIterations" ? " 회" : "%"}</strong>
                                                 <span className={check.passed ? "threshold-pass" : "threshold-fail"}>{check.passed ? "PASS" : "FAIL"}</span>
                                             </div>
                                         ))}
@@ -1881,181 +1763,3 @@ export default function SingleApiTestPage() {
     );
 }
 
-function Metric({
-                    label,
-                    value,
-                    suffix = "",
-                    responseTime = false,
-                }: MetricProps) {
-    const status = responseTime
-        ? getResponseStatus(value)
-        : null;
-
-    return (
-        <div className={`metric ${status?.className ?? ""}`}>
-            <span>{label}</span>
-
-            <strong>
-                {value ?? "-"}{" "}
-                {value != null ? suffix : ""}
-            </strong>
-
-            {status && (
-                <small className="metric-status">
-                    {status.label}
-                </small>
-            )}
-        </div>
-    );
-}
-
-function getResponseStatus(value: number | null | undefined): { label: string; className: string } | null {
-    if (value == null) {
-        return null;
-    }
-
-    if (value <= 100) {
-        return {
-            label: "빠름",
-            className: "fast",
-        };
-    }
-
-    if (value <= 300) {
-        return {
-            label: "주의",
-            className: "warning",
-        };
-    }
-
-    return {
-        label: "느림",
-        className: "slow",
-    };
-}
-
-
-
-export type LiveHistoryPoint = {
-    httpRates?: Record<string, number>;
-    tps?: number;
-    successfulTps?: number;
-    time: number;
-    rps: number;
-    avgResponseTime: number | null;
-    p95ResponseTime: number | null;
-    failureRate: number | null;
-    activeVus: number | null;
-    targetVus: number | null;
-};
-
-export function LiveVuChart({history, durationSeconds, elapsedSeconds}: {history: LiveHistoryPoint[]; durationSeconds: number; elapsedSeconds: number}) {
-    const maxSecond = Math.max(1, durationSeconds, Math.ceil(elapsedSeconds));
-    const data = history.map(point => ({time: point.time, targetVus: point.targetVus, activeVus: point.activeVus}));
-    return <div className="live-chart-panel">
-        <div className="live-chart-topline"><div><span className="live-chart-overline">LOAD PROFILE</span><h3>목표 VU / 활성 VU <span>VU</span></h3></div><span className="live-chart-period">설정 목표와 관측값 비교</span></div>
-        <div className="live-chart-container" role="img" aria-label="목표 VU 및 관측 활성 VU 그래프">
-            <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-                <AreaChart data={data} margin={{top:12,right:18,bottom:8,left:-8}}>
-                    <CartesianGrid stroke="#e8eef6" strokeDasharray="4 5" vertical={false}/>
-                    <XAxis dataKey="time" type="number" domain={[0,maxSecond]} tickFormatter={(v:number)=>`${Math.round(v)}초`} tick={{fontSize:11,fill:'#94a3b8'}} axisLine={false} tickLine={false}/>
-                    <YAxis domain={[0,'auto']} allowDecimals={false} width={48} tick={{fontSize:11,fill:'#94a3b8'}} axisLine={false} tickLine={false}/>
-                    <Tooltip labelFormatter={(v)=>`경과 ${Number(v).toFixed(1)}초`} formatter={(v,name)=>[`${Number(v).toFixed(1)} VU`,name]}/>
-                    <Area type="linear" dataKey="targetVus" name="목표 VU" stroke="#2563eb" strokeWidth={2} fill="#2563eb" fillOpacity={0.06} dot={false} isAnimationActive={false}/>
-                    <Area type="stepAfter" dataKey="activeVus" name="관측 활성 VU" stroke="#f97316" strokeWidth={2} fill="none" dot={false} connectNulls={false} isAnimationActive={false}/>
-                </AreaChart>
-            </ResponsiveContainer>
-        </div>
-        <div className="live-chart-footer">파란색: 설정 목표 · 주황색: k6 관측값 (없으면 미표시)</div>
-    </div>;
-}
-
-export function LiveTrendChart({ title, subtitle, unit, color, dataKey, history, durationSeconds, elapsedSeconds }: {
-    title: string;
-    subtitle: string;
-    unit: string;
-    color: string;
-    dataKey: "rps" | "avgResponseTime" | "p95ResponseTime" | "failureRate";
-    history: LiveHistoryPoint[];
-    durationSeconds: number;
-    elapsedSeconds: number;
-}) {
-    const maxSecond = Math.max(1, durationSeconds, Math.ceil(elapsedSeconds));
-    const data = history.map(point => ({
-        time: point.time,
-        value: point[dataKey],
-    }));
-    return (
-        <div className="live-chart-panel">
-            <div className="live-chart-topline">
-                <div>
-                    <span className="live-chart-overline">{subtitle}</span>
-                    <h3>{title} <span>{unit}</span></h3>
-                </div>
-                <span className="live-chart-period">테스트 시간 {maxSecond}초 · 1초 간격</span>
-            </div>
-            <div className="live-chart-container" role="img" aria-label={title}>
-                <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-                    <AreaChart data={data} margin={{ top: 12, right: 18, bottom: 8, left: -8 }}>
-                        <CartesianGrid stroke="#e8eef6" strokeDasharray="4 5" vertical={false} />
-                        <XAxis dataKey="time" type="number" domain={[0, maxSecond]}
-                               ticks={Array.from({ length: 6 }, (_, i) => Math.round(maxSecond * i / 5))}
-                               tickFormatter={(value: number) => `${value}초`}
-                               tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false}
-                               allowDecimals={false} />
-                        <YAxis tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false}
-                               width={48} domain={[0, dataKey === "failureRate" ? 100 : "auto"]}
-                               tickFormatter={(value: number) => `${value}`} />
-                        <Tooltip labelFormatter={(value) => `경과 ${value}초`}
-                                 formatter={(value) => [`${Number(value).toFixed(2)} ${unit}`, title]}
-                                 contentStyle={{ borderRadius: 12, border: "1px solid #e2e8f0", fontSize: 12 }} />
-                        <Area type="monotone" dataKey="value" name={title} stroke={color}
-                              strokeWidth={3} fill={color} fillOpacity={0.10} connectNulls={false}
-                              dot={false} activeDot={{ r: 5 }} isAnimationActive={false} />
-                    </AreaChart>
-                </ResponsiveContainer>
-            </div>
-        </div>
-    );
-}
-
-
-export function LiveTpsChart({history, durationSeconds, elapsedSeconds}: {history: LiveHistoryPoint[]; durationSeconds: number; elapsedSeconds: number}) {
-    const maxSecond = Math.max(1, durationSeconds, Math.ceil(elapsedSeconds));
-    return <div className="live-chart-panel">
-        <div className="live-chart-topline"><div><span className="live-chart-overline">TRANSACTION THROUGHPUT</span><h3>전체 TPS / 성공 TPS</h3></div><span className="live-chart-period">최근 5초 기준</span></div>
-        <div className="live-chart-container" role="img" aria-label="전체 및 성공 TPS 그래프">
-            <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-                <AreaChart data={history} margin={{top:12,right:18,bottom:8,left:-8}}>
-                    <CartesianGrid stroke="#e8eef6" strokeDasharray="4 5" vertical={false}/>
-                    <XAxis dataKey="time" type="number" domain={[0,maxSecond]} tickFormatter={(v:number)=>`${Math.round(v)}초`} tick={{fontSize:11,fill:'#94a3b8'}} axisLine={false} tickLine={false}/>
-                    <YAxis domain={[0,'auto']} width={48} tick={{fontSize:11,fill:'#94a3b8'}} axisLine={false} tickLine={false}/>
-                    <Tooltip labelFormatter={v=>`경과 ${v}초`} formatter={(v,name)=>[`${Number(v).toFixed(2)} TPS`,name]}/>
-                    <Area type="linear" dataKey="tps" name="전체 TPS" stroke="#2563eb" fill="#2563eb" fillOpacity={0.08} dot={false} isAnimationActive={false}/>
-                    <Area type="linear" dataKey="successfulTps" name="성공 TPS" stroke="#16a34a" strokeDasharray="5 3" fill="none" dot={false} isAnimationActive={false}/>
-                </AreaChart>
-            </ResponsiveContainer>
-        </div><div className="live-chart-footer">파란색: 전체 TPS · 녹색 점선: 성공 TPS</div>
-    </div>;
-}
-
-
-export interface HttpAnalysis { statuses: Record<string, number>; errors: Record<string, number>; steps: Record<string, Record<string, number>>; }
-const httpGroups = ["1xx", "2xx", "3xx", "4xx", "5xx", "network", "unknown"];
-const httpColors = ["#64748b", "#16a34a", "#2563eb", "#d97706", "#dc2626", "#9333ea", "#94a3b8"];
-const statusNames: Record<string,string> = {"0":"No Response","200":"OK","201":"Created","202":"Accepted","204":"No Content","301":"Moved Permanently","302":"Found","304":"Not Modified","400":"Bad Request","401":"Unauthorized","403":"Forbidden","404":"Not Found","409":"Conflict","422":"Unprocessable Content","429":"Too Many Requests","500":"Internal Server Error","502":"Bad Gateway","503":"Service Unavailable","504":"Gateway Timeout"};
-export function HttpAnalysisPanel({analysis}: {analysis?: HttpAnalysis}) {
-    if (!analysis) return <p className="muted">HTTP 응답 분석 데이터 없음</p>;
-    const rows = Object.entries(analysis.statuses).sort(([a, countA], [b, countB]) => countB - countA || a.localeCompare(b, undefined, { numeric: true }));
-    const total = rows.reduce((sum,[,n])=>sum+n,0);
-    const group = (code:string) => code === "0" ? "network" : /^[1-5][0-9]{2}$/.test(code) ? code[0]+"xx" : "unknown";
-    return <div className="http-analysis"><h3>HTTP 응답 분석 · {total.toLocaleString()}건</h3>
-        <div className="http-groups">{httpGroups.map((g,i)=><div key={g}><span>{g === "network" ? "연결 오류" : g === "unknown" ? "미분류" : g}</span><strong style={{color:httpColors[i]}}>{rows.filter(([c])=>group(c)===g).reduce((sum,[,n])=>sum+n,0).toLocaleString()}</strong></div>)}</div>
-        <h4>상태 코드별 응답 분포</h4>{rows.map(([code,n])=><div className="http-status-row" key={code}><span>{code} {statusNames[code] ?? ""}</span><strong>{n.toLocaleString()}건 · {total ? (n/total*100).toFixed(2) : "0"}%</strong><div className="http-bar"><div style={{width:`${total ? n/total*100 : 0}%`,background:httpColors[httpGroups.indexOf(group(code))]}} /></div></div>)}
-        <h4>오류 코드 상세</h4>{Object.keys(analysis.errors).length ? <table className="http-error-table"><thead><tr><th>HTTP 상태</th><th>k6 오류 코드</th><th>횟수</th></tr></thead><tbody>{Object.entries(analysis.errors).sort(([a, countA], [b, countB]) => countB - countA || a.localeCompare(b, undefined, { numeric: true })).map(([key,n])=>{const [status,error]=key.split(":");return <tr key={key}><td>{status} {statusNames[status] ?? ""}</td><td>{error === "unknown" ? "—" : error}</td><td>{n.toLocaleString()}</td></tr>})}</tbody></table> : <p className="muted">4xx, 5xx 및 연결 오류 없음</p>}
-        {Object.entries(analysis.steps).sort(([a],[b])=>Number(a)-Number(b)).map(([step,counts])=><div key={step}><h4>시나리오 {step}단계</h4><p>{Object.entries(counts).sort(([a, countA], [b, countB]) => countB - countA || a.localeCompare(b, undefined, { numeric: true })).map(([c,n])=>`${c}: ${n.toLocaleString()}건`).join(" · ")}</p></div>)}
-        <p className="muted">HTTP 상태와 비즈니스 성공 여부는 다를 수 있습니다. 응답 본문은 수집하지 않습니다.</p></div>;
-}
-export function LiveHttpChart({history}: {history: LiveHistoryPoint[]}) {
-    return <div className="live-chart-panel"><h3>실시간 HTTP 응답 추이</h3><div className="live-chart-container"><ResponsiveContainer width="100%" height="100%" minWidth={0}><AreaChart data={history.map(p=>({time:p.time,...p.httpRates}))}><CartesianGrid strokeDasharray="4 5"/><XAxis dataKey="time" type="number" tickFormatter={(v:number)=>`${v}초`}/><YAxis/><Tooltip/>{httpGroups.map((g,i)=><Area key={g} dataKey={g} name={g} stroke={httpColors[i]} fill="none" dot={false} isAnimationActive={false}/>)}</AreaChart></ResponsiveContainer></div><div className="live-chart-footer">최근 5초 구간 · req/s</div></div>;
-}

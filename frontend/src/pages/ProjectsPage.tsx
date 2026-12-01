@@ -1,3 +1,6 @@
+import MonitoringTargets from "../components/api/MonitoringTargets";
+import MonitoringSettings from "../components/api/MonitoringSettings";
+import { parseMonitoringConfig } from "../lib/api/monitoring-config";
 import PageHeader from "../components/common/PageHeader";
 import { Link } from "react-router-dom";
 import { useEffect, useState } from 'react';
@@ -20,6 +23,7 @@ export default function ProjectsPage() {
  const { projects, busy, ready, error, reload, change } = useProjectStore();
  const legacy = useOpenApiStore(state => state.services);
 
+ const [monitoring, setMonitoring] = useState(() => parseMonitoringConfig(undefined));
  const [pid, setPid] = useState('');
  const [projectName, setProjectName] = useState('');
  const [gatewayEnabled, setGatewayEnabled] = useState(false);
@@ -51,6 +55,7 @@ export default function ProjectsPage() {
  function selectProject(id: string) {
   setPid(id);
   const selected = projects.find(p => p.id === id);
+  setMonitoring(parseMonitoringConfig(selected?.monitoring));
   setProjectName(selected?.name ?? '');
   setGatewayEnabled(Boolean(selected?.gatewayUrl));
   setGatewayUrl(selected?.gatewayUrl ?? '');
@@ -62,10 +67,11 @@ export default function ProjectsPage() {
   void act(async () => {
    const id = project?.id ?? crypto.randomUUID();
    const name = projectName.trim();
+   const savedMonitoring = parseMonitoringConfig({...monitoring, url: monitoring.url.trim(), targets: monitoring.targets?.map(t => ({...t, name:t.name.trim(), url:t.url.trim()}))});
    const savedGatewayUrl = gatewayEnabled ? origin(gatewayUrl.trim()) : undefined;
    await change(ps => project
-       ? ps.map(p => p.id === id ? { ...p, name, gatewayUrl: savedGatewayUrl } : p)
-       : [...ps, { id, name, gatewayUrl: savedGatewayUrl, services: [] }]);
+       ? ps.map(p => p.id === id ? { ...p, name, monitoring: savedMonitoring, gatewayUrl: savedGatewayUrl } : p)
+       : [...ps, { id, name, monitoring: savedMonitoring, gatewayUrl: savedGatewayUrl, services: [] }]);
    setPid(id);
   });
  }
@@ -75,6 +81,7 @@ export default function ProjectsPage() {
   void act(async () => {
    await change(ps => ps.filter(p => p.id !== pid));
    setPid('');
+   setMonitoring(parseMonitoringConfig(undefined));
    setProjectName('');
    setGatewayEnabled(false);
    setGatewayUrl('');
@@ -106,7 +113,7 @@ export default function ProjectsPage() {
   return change(ps => ps.map(p => p.id === pid
       ? {
        ...p,
-       services: [...p.services.filter(s => s.id !== service.id), service],
+       services: p.services.some(s => s.id === service.id) ? p.services.map(s => s.id === service.id ? service : s) : [...p.services, service],
       }
       : p));
  }
@@ -148,7 +155,10 @@ export default function ProjectsPage() {
 
  function refreshService(service: Service) {
   void act(async () => {
-   await updateService(await importSpec(service));
+   const updated = await importSpec(service);
+   await updateService(updated);
+   if (draft.id === service.id) setDraft(previous => ({ ...previous, operations: updated.operations, source: updated.source }));
+   setMessage(`${service.name} 명세 갱신 완료 (${updated.operations.length}개 API)`);
   });
  }
 
@@ -241,6 +251,8 @@ export default function ProjectsPage() {
             <small>허용 서버 관리에도 Gateway Origin을 등록해주세요.</small>
            </>
        )}
+       <MonitoringSettings key={pid} value={monitoring} onChange={setMonitoring} disabled={blocked} />
+       <MonitoringTargets value={monitoring} onChange={setMonitoring} disabled={blocked} />
        <div className="project-service-fields">
         <button className="management-primary" disabled={blocked || !projectName.trim() || (gatewayEnabled && !gatewayUrl.trim())} onClick={saveProject}>
          {project ? '프로젝트 설정 저장' : '프로젝트 추가'}
@@ -277,7 +289,7 @@ export default function ProjectsPage() {
                      disabled={blocked || service.importMode === 'json'}
                      onClick={() => refreshService(service)}
                  >
-                  갱신
+                  명세 갱신
                  </button>
                  <button className="management-danger" disabled={blocked} onClick={() => deleteService(service)}>삭제</button></div>
                 </div>
@@ -332,6 +344,7 @@ export default function ProjectsPage() {
                     onChange={e => setFile(e.target.files?.[0])}
                 />
             )}
+            {draft.importMode === "json" && <small>기존 JSON 명세를 갱신하려면 새 파일을 선택한 후 저장하세요.</small>}
             <button className="management-primary" disabled={blocked || !draft.name.trim()} onClick={saveService}>
              명세 가져오기 및 서비스 저장
             </button>

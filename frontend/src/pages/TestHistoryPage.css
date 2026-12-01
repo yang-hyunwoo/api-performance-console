@@ -263,3 +263,19 @@
 }
 
 .history-page .history-metric { font-variant-numeric: tabular-nums; }
+.history-detail-link { display:inline-block; padding:8px 12px; border:1px solid #cbd5e1; border-radius:6px; color:#1d4ed8; background:#fff; text-decoration:none; white-space:nowrap; font-size:13px; font-weight:600; }
+.history-detail-link:hover { background:#eff6ff; }
+
+.history-delete-actions { display:flex; align-items:center; justify-content:flex-end; gap:12px; margin: 12px 0; }
+.history-delete-button { border:1px solid #dc2626; color:#b91c1c; background:transparent; border-radius:6px; padding:8px 14px; cursor:pointer; }
+.history-delete-button:disabled { opacity:.5; cursor:not-allowed; }
+.history-table input[type="checkbox"] { width:16px; height:16px; accent-color:#2563eb; }
+
+.history-compare-summary { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; }
+.history-compare-verdict { display:inline-block; padding:4px 8px; border-radius:5px; background:#f1f5f9; color:#475569; white-space:nowrap; font-size:12px; }
+.history-compare-improved { background:#dcfce7; color:#166534; }
+.history-compare-worse { background:#fee2e2; color:#991b1b; }
+.history-compare-bars { min-width:100px; display:grid; gap:5px; }
+.history-compare-bars > div { height:8px; background:#f1f5f9; border-radius:3px; overflow:hidden; }
+.history-compare-bars span { display:block; height:100%; background:#94a3b8; }
+.history-compare-bars > div:nth-child(2) span { background:#2563eb; }

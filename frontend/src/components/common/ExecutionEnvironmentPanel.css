@@ -1,0 +1,55 @@
+
+/* ========================================
+   Execution Environment
+======================================== */
+
+.execution-environment {
+    margin-block: 16px;
+}
+
+
+/* ========================================
+   Environment Grid Layout
+======================================== */
+
+.execution-environment dl {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 12px;
+
+    margin: 12px 0;
+}
+
+
+/* ========================================
+   Environment Information Card
+======================================== */
+
+.execution-environment dl > div {
+    min-width: 0;
+    padding: 10px;
+
+    border: 1px solid #8884;
+    border-radius: 6px;
+}
+
+
+/* ========================================
+   Environment Label
+======================================== */
+
+.execution-environment dt {
+    font-size: 0.85rem;
+    opacity: 0.75;
+}
+
+
+/* ========================================
+   Environment Value
+======================================== */
+
+.execution-environment dd {
+    margin: 4px 0 0;
+
+    overflow-wrap: anywhere;
+}

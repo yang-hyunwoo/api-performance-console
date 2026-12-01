@@ -1,0 +1,42 @@
+
+/* ========================================
+   Ramp Stages
+======================================== */
+
+.load-settings .ramp-stages {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin: 0 0 18px;
+}
+
+/* Stage Field */
+
+.load-settings .ramp-stages > .field {
+    min-width: 0;
+    margin-bottom: 0;
+}
+
+/* Stage Description */
+
+.load-settings .ramp-stages > small {
+    grid-column: 1 / -1;
+}
+
+/* Stage Select */
+
+.load-settings .ramp-stages select {
+    min-width: 0;
+    width: 100%;
+}
+
+
+/* ========================================
+   Responsive
+======================================== */
+
+@media (max-width: 600px) {
+    .load-settings .ramp-stages {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}

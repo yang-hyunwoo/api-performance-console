@@ -1,0 +1,16 @@
+import type {Sample} from './monitoring/core/monitoring-types.js';
+import type {GaugeSummary} from './cpu-threads.js';
+const fields:Record<string,string>={user_connections:'connections',sessions:'sessions',batch_requests_total:'batchRequests',transactions_total:'transactions',buffer_cache_hit_ratio:'cacheHitPercent',page_life_expectancy_seconds:'pageLifeSeconds',total_server_memory_bytes:'memoryBytes',target_server_memory_bytes:'targetMemoryBytes',lock_waits_total:'lockWaits',lock_wait_seconds_total:'lockWaitSeconds',deadlocks_total:'deadlocks',blocked_sessions:'blockedSessions',uptime_seconds:'uptime'};
+const gauges=new Set(['connections','sessions','cacheHitPercent','pageLifeSeconds','memoryBytes','targetMemoryBytes','blockedSessions','uptime']);
+export function mssqlKey(name:string){const key=name.slice('mssql_console_'.length);return name.startsWith('mssql_console_')&&Object.hasOwn(fields,key)?fields[key]:undefined;}
+export const isMssqlMetric=(name:string)=>mssqlKey(name)!==undefined;
+export const mssqlMetricKind=(name:string)=>gauges.has(mssqlKey(name)??'')?'gauge':'counter';
+export type MssqlSummary={gauges:Record<string,GaugeSummary>;counters:Record<string,number>;resets:number};
+export class MssqlAccumulator {
+ private row:MssqlSummary={gauges:{},counters:{},resets:0}; private previous=new Map<string,number>();private time=NaN;
+ add(sample:Sample){const now=Date.parse(sample.capturedAt);if(!Number.isFinite(now)||now<=this.time)return;const values=new Map<string,number>(),duplicates=new Set<string>();for(const m of sample.metrics){const k=mssqlKey(m.name);if(!k||!Number.isFinite(m.value)||m.value<0||(k==='cacheHitPercent'&&m.value>100))continue;if(values.has(k)||duplicates.has(k)){values.delete(k);duplicates.add(k);}else values.set(k,m.value);}
+ const seconds=(now-this.time)/1000;const restarted=values.has('uptime')&&this.previous.has('uptime')&&values.get('uptime')!<this.previous.get('uptime')!;if(restarted)this.row.resets++;
+ const gauge=(k:string,v:number)=>{if(!Number.isFinite(v)||v<0)return;const old=this.row.gauges[k],samples=(old?.samples??0)+1;this.row.gauges[k]={latest:v,average:old?old.average+(v-old.average)/samples:v,peak:Math.max(old?.peak??v,v),samples,capturedAt:sample.capturedAt};};const delta=new Map<string,number>();for(const [k,v] of values){if(gauges.has(k)){gauge(k,v);continue;}const prev=this.previous.get(k);if(restarted||prev===undefined||!(seconds>0))continue;if(v<prev){this.row.resets++;continue;}delta.set(k,v-prev);this.row.counters[k]=(this.row.counters[k]??0)+v-prev;}
+ const ratio=(key:string,a:number|undefined,b:number|undefined)=>{if(a!==undefined&&b!==undefined&&b>0)gauge(key,100*a/b);};ratio('memoryUsagePercent',values.get('memoryBytes'),values.get('targetMemoryBytes'));for(const [key,out] of [['batchRequests','batchRequestsPerSecond'],['transactions','tps'],['lockWaits','lockWaitsPerSecond']]){const d=delta.get(key);if(d!==undefined)gauge(out,d/seconds);}const waits=delta.get('lockWaits'),waitSeconds=delta.get('lockWaitSeconds');if(waits!==undefined&&waits>0&&waitSeconds!==undefined)gauge('averageLockWaitMs',waitSeconds*1000/waits);this.previous=values;this.time=now;}
+ snapshot(){return Object.keys(this.row.gauges).length||Object.keys(this.row.counters).length?structuredClone(this.row):undefined;}
+}

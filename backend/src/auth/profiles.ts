@@ -1,3 +1,4 @@
+import { validateLoginTemplate } from "./login-template.js";
 function record(v: unknown): v is Record<string, unknown> { return !!v && typeof v === 'object' && !Array.isArray(v); }
 function name(v: unknown): v is string { return typeof v === 'string' && v.trim() === v && v.length > 0 && v.length <= 120; }
 function url(v: unknown, origin: boolean): boolean {
@@ -23,8 +24,10 @@ export function validateProfiles(value: unknown) {
         if (!['none','manual','auto','cookie','session'].includes(String(a.authMode)) || typeof a.generateRequestId !== 'boolean') throw new Error('인증 방식이 올바르지 않습니다.');
         const c = a.csrf, j = a.autoLogin, t = a.sessionLogin;
         fields(c, ['policy','paths','targetOrigins','baseUrl','enabled','path','tokenSource','cookieName','tokenPath','headerName']);
-        fields(j, ['baseUrl','path','tokenPath']);
-        fields(t, ['baseUrl','csrfBaseUrl','path','cookieName','csrfEnabled','csrfPath','csrfTokenPath','csrfHeaderName']);
+        fields(j, ['baseUrl','path','tokenPath','bodyTemplate']);
+        fields(t, ['baseUrl','csrfBaseUrl','path','cookieName','csrfEnabled','csrfPath','csrfTokenPath','csrfHeaderName','bodyTemplate']);
+        validateLoginTemplate(j.bodyTemplate);
+        validateLoginTemplate(t.bodyTemplate);
         if (typeof c.enabled !== 'boolean' || !['cookie','json'].includes(String(c.tokenSource)) || (c.policy !== undefined && !['unsafe','selected'].includes(String(c.policy))) || !strings(c.paths) || !strings(c.targetOrigins) || (Array.isArray(c.targetOrigins) && !c.targetOrigins.every(v => url(v,true))) || !optionalOrigin(c.baseUrl) || !optionalOrigin(j.baseUrl) || !optionalOrigin(t.baseUrl) || !optionalOrigin(t.csrfBaseUrl) || typeof t.csrfEnabled !== 'boolean' || ![c.path,c.cookieName,c.tokenPath,c.headerName,j.path,j.tokenPath,t.path,t.cookieName,t.csrfPath,t.csrfTokenPath,t.csrfHeaderName].every(str)) throw new Error('인증 프로필 설정이 올바르지 않습니다.');
     }
 }

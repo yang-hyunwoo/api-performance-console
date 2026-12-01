@@ -1005,72 +1005,9 @@ html {
 }
 
 /* Ramp-up / hold / Ramp-down settings */
-.ramp-stages { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin:0 0 18px; }
-.ramp-stages > .field { min-width:0; margin-bottom:0; }
-.ramp-stages > small { grid-column:1/-1; }
-.ramp-stages select { min-width:0; width:100%; }
-@media (max-width:600px) { .ramp-stages { grid-template-columns:minmax(0,1fr); } }
 @media (min-width: 801px) { .live-monitor-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
 
 /* Threshold configuration and evaluation */
-.threshold-config {
-    margin: 20px 0;
-    padding: 18px;
-    border: 1px solid #dbe4f0;
-    border-radius: 12px;
-    background: #f8fafc;
-    min-width: 0;
-}
-.threshold-toggle {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    cursor: pointer;
-    color: #172033;
-    font-size: 14px;
-}
-.threshold-toggle input[type="checkbox"] {
-    appearance: auto;
-    width: 17px;
-    height: 17px;
-    min-width: 17px;
-    margin: 0;
-    padding: 0;
-    accent-color: #2563eb;
-    flex: none;
-}
-/* Threshold 설정 */
-.threshold-grid {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 14px;
-    align-items: start;
-}
-
-.threshold-grid .field {
-    min-width: 0;
-    margin-bottom: 0;
-}
-
-.threshold-grid .field label {
-    display: block;
-    font-size: 12px;
-    font-weight: 600;
-    white-space: nowrap;
-}
-
-.threshold-grid .field input {
-    width: 100%;
-    min-width: 0;
-    height: 42px;
-}
-
-/* 좁은 화면에서는 세로 배치 */
-@media (max-width: 700px) {
-    .threshold-grid {
-        grid-template-columns: 1fr;
-    }
-}
 .threshold-result {
     margin: 20px 0;
     padding: 20px;
@@ -1116,53 +1053,14 @@ html {
 .threshold-check > :first-child { font-weight: 700; }
 .threshold-check > :last-child { text-align: right; font-weight: 800; }
 @media (max-width: 1000px) {
-    .threshold-grid { grid-template-columns: minmax(0, 1fr); }
     .threshold-check { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .threshold-check > :last-child { text-align: left; }
 }
 @media (max-width: 480px) {
-    .threshold-config, .threshold-result { padding: 14px; }
+    .threshold-result { padding: 14px; }
     .threshold-check { gap: 6px; padding: 12px; }
 }
 
-
-.threshold-grid {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 12px;
-    width: 100%;
-}
-
-.threshold-grid .field {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    margin-bottom: 0;
-    gap: 8px;
-}
-
-.threshold-grid .field label {
-    display: block;
-    width: 100%;
-    min-width: 0;
-    font-size: 11px;
-    font-weight: 600;
-    line-height: 1.4;
-    white-space: normal;
-    overflow-wrap: anywhere;
-}
-
-.threshold-grid .field input {
-    width: 100%;
-    min-width: 0;
-    box-sizing: border-box;
-}
-
-@media (max-width: 480px) {
-    .threshold-grid {
-        grid-template-columns: 1fr;
-    }
-}
 
 /* 단일 API 테스트 전용 레이아웃 */
 .single-api-page .container { width: min(1440px, calc(100% - 40px)); }
@@ -1265,3 +1163,6 @@ html {
 .http-error-table td,.http-error-table th {padding:7px;text-align:left;border-bottom:1px solid #e2e8f0;}
 .http-compare {display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px;}
 .history-page details .http-analysis {min-width:280px;max-width:480px;}
+
+.single-api-page .saved-single-actions { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; }
+.single-api-page .saved-single-actions button { width:auto; min-height:40px; margin:0; padding:0 14px; font-size:14px; }

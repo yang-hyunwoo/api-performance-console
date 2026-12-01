@@ -1,12 +1,73 @@
-.allowed-targets { margin: 12px 0; padding: 10px; border: 1px solid #e2e8f0; border-radius: 6px; }
-.allowed-targets-content { display: grid; gap: 10px; margin-top: 10px; }
-.allowed-targets form { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
-.allowed-targets form label { flex: 1 1 180px; display: grid; gap: 4px; min-width: 0; }
-.allowed-targets input { width: 100%; box-sizing: border-box; }
-.allowed-targets-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; border-top: 1px solid #e2e8f0; padding-top: 8px; }
-.allowed-targets-row div { min-width: 0; overflow-wrap: anywhere; }
-.allowed-targets-row small { display: block; }
-.allowed-targets-error { color: #b91c1c; }
+
+/* ========================================
+   Allowed Targets
+======================================== */
+
+.allowed-targets {
+    margin: 12px 0;
+    padding: 10px;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+}
+
+.allowed-targets-content {
+    display: grid;
+    gap: 10px;
+    margin-top: 10px;
+}
+
+/* Allowed Targets Form */
+
+.allowed-targets form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 8px;
+}
+
+.allowed-targets form label {
+    display: grid;
+    flex: 1 1 180px;
+    gap: 4px;
+    min-width: 0;
+}
+
+.allowed-targets input {
+    width: 100%;
+    box-sizing: border-box;
+}
+
+/* Allowed Targets List */
+
+.allowed-targets-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid #e2e8f0;
+}
+
+.allowed-targets-row div {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.allowed-targets-row small {
+    display: block;
+}
+
+/* Allowed Targets Error */
+
+.allowed-targets-error {
+    color: #b91c1c;
+}
+
+
+/* ========================================
+   Settings Page - Input
+======================================== */
+
 .settings-page input {
     background-color: #ffffff;
     color: #1e293b;
@@ -14,10 +75,14 @@
     color-scheme: light;
 }
 
+/* Placeholder */
+
 .settings-page input::placeholder {
     color: #94a3b8;
     opacity: 1;
 }
+
+/* Focus */
 
 .settings-page input:focus {
     background-color: #ffffff;
@@ -25,6 +90,8 @@
     outline: none;
     box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.1);
 }
+
+/* Disabled */
 
 .settings-page input:disabled {
     background-color: #f1f5f9;

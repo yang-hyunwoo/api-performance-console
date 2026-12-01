@@ -1,78 +1,32 @@
+import { childEnvironment } from "./security.js";
+import { readProjects } from "./projects.js";
+import type { LiveServerPoint } from './live-server-metrics.js';
+import { projectMonitoring, type MonitoringManager } from "./monitoring-collector.js";
+import { increment, isLoadPoint, readHttpAnalysis, metricValues, extractMetrics, extractMetricsFromJsonStream, type K6Summary, type StatusCounts, type K6Metrics } from "./k6-metrics.js";
+export type { K6Metrics } from "./k6-metrics.js";
+import { LogCapture, type ExecutionLogs } from "./execution-logs.js";
+import { captureExecutionEnvironment, type ExecutionEnvironment } from "./execution-environment.js";
+import { parseAssertions } from "./assertions.js";
+import { enforceExecutionPolicy } from "./execution-policy.js";
+import { plannedStressVus } from "./load-stages.js";
+import { evaluateThresholds, type ThresholdEvaluation } from "./thresholds.js";
+export type { ThresholdEvaluation } from "./thresholds.js";
 import { validateCsrfBeforeLoad } from "./auth/preflight.js";
 import { resolveRequestHeaders } from "./auth/request-headers.js";
 import { isAllowedAuthOrigin, prepareCsrf, type CsrfConfig } from "./csrf.js";
 import { isAllowedTarget } from "./target-policy.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, writeFile, readFile, open } from "node:fs/promises";
-import { createReadStream } from "node:fs";
-import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 
 import { generateK6Script } from "./generator.js";
 import { saveTestRun } from "./history.js";
 import { generateScenarioScript, stepOutcomes, type ScenarioStep } from "./scenario.js";
-import type { K6TestConfig } from "./server.js";
+import type { K6TestConfig } from "./test-config.js";
 
 type ResourceId = string | number;
 type JsonRecord = Record<string, unknown>;
-interface MetricValues {
-    values?: MetricValues;
-    count?: number;
-    rate?: number;
-    avg?: number;
-    "p(95)"?: number;
-    value?: number;
-    passes?: number;
-    fails?: number;
-}
-
-interface K6Summary {
-    metrics?: Record<string, MetricValues>;
-}
-
-type StatusCounts = Record<string, number>;
-interface HttpAnalysis { statuses: StatusCounts; errors: StatusCounts; steps: Record<string, StatusCounts>; }
-function newHttpAnalysis(): HttpAnalysis { return { statuses: {}, errors: {}, steps: {} }; }
-function increment(counts: StatusCounts, key: string, value: number) { counts[key] = (counts[key] ?? 0) + value; }
-function isLoadPoint(data: JsonRecord): boolean { return isRecord(data.tags) && data.tags.phase === "load"; }
-function recordHttp(analysis: HttpAnalysis, data: JsonRecord, value: number): string {
-    const tags = isRecord(data.tags) ? data.tags : {};
-    const raw = String(tags.status ?? "");
-    const status = /^(0|[1-5][0-9]{2})$/.test(raw) ? raw : "unknown";
-    increment(analysis.statuses, status, value);
-    const step = /^scenario_step_([1-9][0-9]?)$/.exec(String(tags.name ?? ""));
-    if (step && Number(step[1]) <= 50) increment(analysis.steps[step[1]] ??= {}, status, value);
-    const errorCode = String(tags.error_code ?? "");
-    if (status === "0" || /^[45]/.test(status)) increment(analysis.errors, status + ":" + (/^[0-9]{1,6}$/.test(errorCode) ? errorCode : "unknown"), value);
-    return status;
-}
-async function readHttpAnalysis(filePath: string): Promise<HttpAnalysis> {
-    const analysis = newHttpAnalysis();
-    const input = createReadStream(filePath, {encoding: "utf8"});
-    const lines = createInterface({input, crlfDelay: Infinity});
-    try { for await (const line of lines) {
-        let item: unknown; try { item = JSON.parse(line); } catch { continue; }
-        if (isRecord(item) && item.type === "Point" && item.metric === "http_reqs" && isRecord(item.data) && typeof item.data.value === "number" && Number.isFinite(item.data.value) && isLoadPoint(item.data)) recordHttp(analysis, item.data, item.data.value);
-    } } finally { lines.close(); input.destroy(); }
-    return analysis;
-}
-
-export interface K6Metrics {
-    csrfRequests?: number;
-    httpAnalysis?: HttpAnalysis;
-    totalTransactions?: number;
-    successfulTransactions?: number;
-    failedTransactions?: number;
-    tps?: number;
-    successfulTps?: number;
-    transactionSuccessRate?: number;
-    totalRequests: number;
-    rps: number;
-    avgResponseTime: number;
-    p95ResponseTime: number;
-    failureRate: number;
-}
 interface FailedId {
     id: string;
     message: string;
@@ -96,28 +50,10 @@ interface CleanupResult {
     message?: string;
 }
 
-export interface ThresholdEvaluation {
-    status: "PASS" | "FAIL" | "UNAVAILABLE" | "DISABLED";
-    checks: Array<{ key: "p95" | "failureRate" | "rps" | "tps"; label: string; operator: "<=" | "<" | ">="; target: number; actual: number; passed: boolean }>;
-}
-
-function evaluateThresholds(config: K6TestConfig, metrics: K6Metrics, available: boolean, cancelled: boolean): ThresholdEvaluation {
-    if (!config.thresholds.enabled) return { status: "DISABLED", checks: [] };
-    if (!available || cancelled) return { status: "UNAVAILABLE", checks: [] };
-    const t = config.thresholds;
-    const checks: ThresholdEvaluation["checks"] = [
-        { key: "p95", label: "P95 응답 시간", operator: "<=", target: t.p95Ms, actual: metrics.p95ResponseTime, passed: metrics.p95ResponseTime <= t.p95Ms },
-        { key: "failureRate", label: "HTTP 실패율", operator: "<", target: t.failureRatePercent, actual: metrics.failureRate, passed: metrics.failureRate < t.failureRatePercent },
-        { key: "rps", label: "평균 RPS", operator: ">=", target: t.minRps, actual: metrics.rps, passed: metrics.rps >= t.minRps },
-    ];
-    if (t.minTps !== undefined) {
-        if (metrics.successfulTps === undefined) return { status: "UNAVAILABLE", checks: [] };
-        checks.push({ key: "tps", label: "성공 TPS", operator: ">=", target: t.minTps, actual: metrics.successfulTps, passed: metrics.successfulTps >= t.minTps });
-    }
-    return { status: checks.every(c => c.passed) ? "PASS" : "FAIL", checks };
-}
-
 export interface K6ExecutionResult {
+    monitoring?: ReturnType<MonitoringManager["snapshot"]>;
+    executionLogs?: ExecutionLogs;
+    executionEnvironment?: ExecutionEnvironment | null;
     historySaved?: boolean;
     success: boolean;
     executionStatus: "completed" | "cancelled" | "error";
@@ -166,14 +102,6 @@ function isRecord(value: unknown): value is JsonRecord {
     return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function metricValues(value: K6Summary["metrics"], key: string): MetricValues {
-    const entry = value?.[key];
-    if (!entry) return {};
-    if ("values" in entry) return entry.values ?? {};
-    return entry;
-}
-
-
 const ROOT = process.cwd();
 
 const CREATED_ID_PREFIX = "K6_CREATED_ID:";
@@ -187,128 +115,6 @@ const CLEANUP_ATTEMPTS = 3;
 // 생성 ID 로그가 많을 경우 무제한 메모리 사용 방지
 const MAX_CAPTURED_LOG_LENGTH = 2_000_000;
 
-
-function transactionMetrics(ok: number, fail: number, okRate: number, failRate: number) {
-    const total = ok + fail;
-    return { totalTransactions: total, successfulTransactions: ok, failedTransactions: fail,
-        tps: Number((okRate + failRate).toFixed(2)), successfulTps: Number(okRate.toFixed(2)),
-        transactionSuccessRate: total ? Number((ok / total * 100).toFixed(2)) : undefined };
-}
-function extractMetrics(summary: K6Summary): K6Metrics {
-    const metrics = summary.metrics;
-    const requests = metricValues(metrics, "http_reqs{phase:load}");
-    const duration = metricValues(metrics, "http_req_duration{phase:load}");
-    const failed = metricValues(metrics, "http_req_failed{phase:load}");
-
-    const failureRate =
-        failed.rate ??
-        failed.value ??
-        (
-            failed.passes != null &&
-            failed.fails != null
-                ? failed.passes /
-                (failed.passes + failed.fails || 1)
-                : 0
-        );
-
-    const ok = metricValues(metrics, "transaction_succeeded");
-    const fail = metricValues(metrics, "transaction_failed");
-    return {
-        ...transactionMetrics(ok.count ?? 0, fail.count ?? 0, ok.rate ?? 0, fail.rate ?? 0),
-        csrfRequests: metricValues(metrics, "http_reqs{phase:csrf}").count ?? 0,
-        totalRequests: requests.count ?? 0,
-        rps: Number(
-            (requests.rate ?? 0).toFixed(2)
-        ),
-        avgResponseTime: Number(
-            (duration.avg ?? 0).toFixed(2)
-        ),
-        p95ResponseTime: Number(
-            (duration["p(95)"] ?? 0).toFixed(2)
-        ),
-        failureRate: Number(
-            (failureRate * 100).toFixed(2)
-        ),
-    };
-}
-
-// k6 --out json 파일은 JSON 배열이 아닌 줄 단위 JSON(JSONL)입니다.
-// 강제 종료로 summary가 생성되지 않았을 때 이미 기록된 샘플을 집계합니다.
-// p95 계산에 사용하는 샘플은 메모리 보호를 위해 최대 200,000개로 제한합니다.
-const MAX_DURATION_SAMPLES = 200_000;
-
-async function extractMetricsFromJsonStream(
-    filePath: string,
-    elapsedSeconds: number
-): Promise<K6Metrics | null> {
-    let totalRequests = 0;
-    let csrfRequests = 0;
-    let txOk = 0, txFail = 0;
-    let durationCount = 0;
-    let durationSum = 0;
-    let failureCount = 0;
-    let failureSamples = 0;
-    const durations: number[] = [];
-
-    const input = createReadStream(filePath, { encoding: "utf8" });
-    const lines = createInterface({ input, crlfDelay: Infinity });
-
-    try {
-        for await (const line of lines) {
-            if (!line.trim()) continue;
-            let item: unknown;
-            try {
-                item = JSON.parse(line);
-            } catch {
-                // 프로세스가 종료되면서 마지막 JSON 줄이 잘릴 수 있습니다.
-                continue;
-            }
-            if (!isRecord(item) || item.type !== "Point" || !isRecord(item.data)) continue;
-            const value = item.data.value;
-            if (typeof value !== "number" || !Number.isFinite(value)) continue;
-
-            if (item.metric === "http_reqs" && isRecord(item.data.tags) && item.data.tags.phase === "csrf") csrfRequests += value;
-            if (typeof item.metric === "string" && item.metric.startsWith("http_") && !isLoadPoint(item.data)) continue;
-            if (item.metric === "transaction_succeeded") txOk += value;
-            else if (item.metric === "transaction_failed") txFail += value;
-            else if (item.metric === "http_reqs") {
-                totalRequests += value;
-            } else if (item.metric === "http_req_duration") {
-                durationCount++;
-                durationSum += value;
-                if (durations.length < MAX_DURATION_SAMPLES) {
-                    durations.push(value);
-                } else {
-                    // Reservoir sampling으로 p95 표본을 메모리 상한 내에서 유지합니다.
-                    const index = Math.floor(Math.random() * durationCount);
-                    if (index < MAX_DURATION_SAMPLES) durations[index] = value;
-                }
-            } else if (item.metric === "http_req_failed") {
-                failureSamples++;
-                if (value > 0) failureCount++;
-            }
-        }
-    } finally {
-        lines.close();
-        input.destroy();
-    }
-
-    if (totalRequests === 0 && durationCount === 0 && failureSamples === 0 && csrfRequests === 0 && txOk === 0 && txFail === 0) {
-        return null;
-    }
-
-    durations.sort((a, b) => a - b);
-    const p95Index = Math.max(0, Math.ceil(durations.length * 0.95) - 1);
-    return {
-        ...transactionMetrics(txOk, txFail, txOk / Math.max(elapsedSeconds, .001), txFail / Math.max(elapsedSeconds, .001)),
-        csrfRequests,
-        totalRequests,
-        rps: Number((totalRequests / Math.max(elapsedSeconds, 0.001)).toFixed(2)),
-        avgResponseTime: Number((durationCount ? durationSum / durationCount : 0).toFixed(2)),
-        p95ResponseTime: Number((durations[p95Index] ?? 0).toFixed(2)),
-        failureRate: Number((failureSamples ? (failureCount / failureSamples) * 100 : 0).toFixed(2)),
-    };
-}
 
 // k6의 로그 접두어/접미어와 관계없이 마커 뒤의 첫 JSON 객체를 추출합니다.
 // 예: ERRO[0001] K6_CREATED_ID:{"runId":"...","id":"1"} source=console
@@ -521,7 +327,14 @@ async function cleanupCreatedResources({
     };
 }
 
+export class K6RunConflictError extends Error {
+    constructor() { super("이미 k6 테스트가 실행 중입니다."); this.name = "K6RunConflictError"; }
+}
+
 type ActiveRun = {
+    monitoring?: MonitoringManager;
+    logs: LogCapture;
+    kind: "single" | "scenario";
     runId: string;
     scenarioRequestId?: string;
     startedAt: string;
@@ -536,6 +349,14 @@ let activeRun: ActiveRun | null = null;
 
 // SSE subscribers are scoped to the local runner process.
 export interface LiveSnapshot {
+    serverPoint?: LiveServerPoint;
+    serverTargets?: ReturnType<MonitoringManager["liveTargets"]>;
+    serverMonitoring?: boolean;
+    p99ResponseTime?: number;
+    droppedIterations: number;
+    iterations: number;
+    targetArrivalRate: number | null;
+    maxVus: number | null;
     httpRates?: StatusCounts;
     scenarioRequestId?: string;
     runId: string;
@@ -575,16 +396,31 @@ function durationToSeconds(duration: string): number {
 }
 
 function plannedVus(config: K6TestConfig, elapsed: number): number | null {
-    if (config.method === "DELETE") return null; // shared-iterations has no ramp schedule
-    if (config.loadMode !== "ramping") return config.vus;
-    const up = durationToSeconds(config.rampUpDuration ?? "30s");
+    if (config.method === "DELETE" || config.loadMode === "arrival" || config.loadMode === "ramping-arrival") return null; // shared-iterations has no ramp schedule
+    if (config.loadMode === "stress") return plannedStressVus(config.vus, config.rampUpDuration ?? "30s", config.holdDuration ?? "30s", config.rampDownDuration ?? "30s", elapsed);
+    if (config.loadMode !== "ramping" && config.loadMode !== "spike") return config.vus;
+    const up = config.loadMode === "spike" ? 1 : durationToSeconds(config.rampUpDuration ?? "30s");
     const hold = durationToSeconds(config.holdDuration ?? "30s");
-    const down = durationToSeconds(config.rampDownDuration ?? "30s");
+    const down = config.loadMode === "spike" ? 1 : durationToSeconds(config.rampDownDuration ?? "30s");
     const max = config.vus;
     if (up <= 0 || down <= 0) return null;
     if (elapsed < up) return max * elapsed / up;
     if (elapsed < up + hold) return max;
     if (elapsed < up + hold + down) return max * (1 - (elapsed - up - hold) / down);
+    return 0;
+}
+
+function plannedArrivalRate(config: K6TestConfig, elapsed: number): number | null {
+    if (config.method === "DELETE" || (config.loadMode !== "arrival" && config.loadMode !== "ramping-arrival")) return null;
+    const rate = config.arrivalRate ?? 100;
+    if (config.loadMode === "arrival") return elapsed < durationToSeconds(config.duration) ? rate : 0;
+    const start = config.arrivalStartRate ?? 10;
+    const up = durationToSeconds(config.rampUpDuration ?? "30s");
+    const hold = durationToSeconds(config.holdDuration ?? "30s");
+    const down = durationToSeconds(config.rampDownDuration ?? "30s");
+    if (elapsed < up) return start + (rate - start) * elapsed / up;
+    if (elapsed < up + hold) return rate;
+    if (elapsed < up + hold + down) return rate * (1 - (elapsed - up - hold) / down);
     return 0;
 }
 
@@ -594,6 +430,7 @@ function startLiveMetrics(run: ActiveRun, filePath: string, config: K6TestConfig
     let busy = false;
     let stopped = false;
     let requests = 0;
+    let droppedIterations = 0, iterations = 0;
     let durationCount = 0;
     let durationSum = 0;
     // Keep a bounded reservoir of response durations for live P95.
@@ -614,7 +451,9 @@ function startLiveMetrics(run: ActiveRun, filePath: string, config: K6TestConfig
         const value = entry.data.value;
         if (typeof value !== "number" || !Number.isFinite(value)) return;
         if (typeof entry.metric === "string" && entry.metric.startsWith("http_") && !isLoadPoint(entry.data)) return;
-        if (entry.metric === "transaction_succeeded" || entry.metric === "transaction_failed") {
+        if (entry.metric === "dropped_iterations") droppedIterations += value;
+        else if (entry.metric === "iterations") iterations += value;
+        else if (entry.metric === "transaction_succeeded" || entry.metric === "transaction_failed") {
             const time = Date.parse(String(entry.data.time));
             recentTransactions.push({time: Number.isFinite(time) ? time : Date.now(), ok: entry.metric === "transaction_succeeded"});
         } else if (entry.metric === "vus") {
@@ -698,6 +537,13 @@ function startLiveMetrics(run: ActiveRun, filePath: string, config: K6TestConfig
                 runId: run.runId, scenarioRequestId: run.scenarioRequestId, phase: run.phase, cancelled: run.cancelled,
                 elapsedSeconds: Number(elapsedSeconds.toFixed(1)),
                 totalRequests: requests, httpRates,
+                serverMonitoring: !!run.monitoring,
+                serverPoint: run.monitoring?.livePoint(started),
+                serverTargets: run.monitoring?.liveTargets(started),
+                p99ResponseTime: Number((sortedDurations[Math.max(0,Math.ceil(sortedDurations.length*0.99)-1)] ?? 0).toFixed(2)),
+                droppedIterations, iterations,
+                targetArrivalRate: plannedArrivalRate(config, elapsedSeconds),
+                maxVus: plannedArrivalRate(config, elapsedSeconds) !== null ? config.maxVus ?? 200 : null,
                 tps: Number((recentTransactions.length / Math.min(5, Math.max(elapsedSeconds, 1))).toFixed(2)),
                 successfulTps: Number((recentTransactions.filter(tx => tx.ok).length / Math.min(5, Math.max(elapsedSeconds, 1))).toFixed(2)),
                 rps: Number((recentRequests.length / Math.min(5, Math.max(elapsedSeconds, 1))).toFixed(2)),
@@ -717,17 +563,22 @@ function startLiveMetrics(run: ActiveRun, filePath: string, config: K6TestConfig
 }
 
 
-export function getActiveK6Run() {
-    if (!activeRun) return { running: false as const };
-    const { runId, startedAt, phase, cancelled } = activeRun;
-    return { running: true as const, runId, startedAt, phase, cancelled };
+export function getActiveK6Logs(runId: string) {
+    return activeRun?.runId === runId ? activeRun.logs.snapshot() : null;
 }
 
-export function cancelActiveK6Run(scenarioRequestId?: string): "not-running" | "already-cancelled" | "accepted" | "cleaning" {
-    if (!activeRun || (scenarioRequestId !== undefined && activeRun.scenarioRequestId !== scenarioRequestId)) return "not-running";
+export function getActiveK6Run() {
+    if (!activeRun) return { running: false as const };
+    const { runId, startedAt, phase, cancelled, kind } = activeRun;
+    return { running: true as const, runId, startedAt, phase, cancelled, kind };
+}
+
+export function cancelActiveK6Run(scenarioRequestId?: string, kind?: ActiveRun["kind"]): "not-running" | "already-cancelled" | "accepted" | "cleaning" {
+    if (!activeRun || (kind !== undefined && activeRun.kind !== kind) || (scenarioRequestId !== undefined && activeRun.scenarioRequestId !== scenarioRequestId)) return "not-running";
     if (activeRun.phase === "cleaning") return "cleaning";
     if (activeRun.cancelled) return "already-cancelled";
     activeRun.cancelled = true;
+    activeRun.monitoring?.stop();
     activeRun.loginAbort?.abort();
     if (activeRun.child && activeRun.child.exitCode === null) {
         activeRun.child.kill("SIGINT");
@@ -741,21 +592,35 @@ export function cancelActiveK6Run(scenarioRequestId?: string): "not-running" | "
     return "accepted";
 }
 
-export function executeK6(config: K6TestConfig, scenario?: ScenarioStep[], scenarioRequestId?: string): Promise<K6ExecutionResult> {
-    if (activeRun) return Promise.reject(new Error("이미 실행 중인 k6 테스트가 있습니다."));
+export function executeK6(config: K6TestConfig, scenario?: ScenarioStep[], scenarioRequestId?: string, projectId?: unknown): Promise<K6ExecutionResult> {
+    if (activeRun) return Promise.reject(new K6RunConflictError());
+    try { enforceExecutionPolicy(config, scenario); } catch (error) { return Promise.reject(error); }
     const runId = randomUUID().replaceAll("-", "").slice(0, 12);
-    const run: ActiveRun = { runId, scenarioRequestId, startedAt: new Date().toISOString(), phase: "preparing", cancelled: false, child: null };
+    const run: ActiveRun = { logs: new LogCapture(), kind: scenario ? "scenario" : "single", runId, scenarioRequestId, startedAt: new Date().toISOString(), phase: "preparing", cancelled: false, child: null };
+    try { run.monitoring = projectMonitoring(projectId); } catch { /* monitoring must not block k6 */ }
+    let historyProjectId: string | undefined;
+    try { if (typeof projectId === "string" && readProjects().projects.some(p => (p as {id?:string})?.id === projectId)) historyProjectId = projectId; } catch { /* preserve execution */ }
     activeRun = run;
-    return executeK6Internal(config, run, scenario).then(result => {
+    const executable = process.env.K6_PATH || "k6";
+    return (async () => {
+        const executionEnvironment = await captureExecutionEnvironment(executable).catch(() => null);
+        const result = run.cancelled ? cancelledBeforeStart(runId) : await executeK6Internal(config, run, scenario, executable);
+        run.logs.finish();
+        if (result.stderr && !run.child) { run.logs.push("stderr", result.stderr); run.logs.finish(); }
+        run.monitoring?.stop();
+        const executionLogs = run.logs.snapshot();
+        return { ...result, monitoring: run.monitoring?.snapshot(), executionEnvironment, executionLogs, stdout: executionLogs.stdout, stderr: executionLogs.stderr };
+    })().then(result => {
         try {
             const { autoLogin: _autoLogin, sessionLogin: _sessionLogin, ...historyConfig } = config;
-            saveTestRun(historyConfig, result, run.startedAt, scenario);
+            saveTestRun(historyConfig, result, run.startedAt, scenario, historyProjectId);
             return { ...result, historySaved: true };
         } catch (error) {
             console.error("[TEST HISTORY SAVE]", error);
             return { ...result, historySaved: false };
         }
     }).finally(() => {
+        run.monitoring?.stop();
         if (activeRun === run) { activeRun = null; publishK6Metrics(null); }
     });
 }
@@ -770,7 +635,7 @@ function cancelledBeforeStart(runId: string): K6ExecutionResult {
     };
 }
 
-async function executeK6Internal(config: K6TestConfig, run: ActiveRun, scenario?: ScenarioStep[]): Promise<K6ExecutionResult> {
+async function executeK6Internal(config: K6TestConfig, run: ActiveRun, scenario: ScenarioStep[] | undefined, executable: string): Promise<K6ExecutionResult> {
     const { runId } = run;
     let requestHeaders: Record<string, string>;
     try {
@@ -824,19 +689,18 @@ async function executeK6Internal(config: K6TestConfig, run: ActiveRun, scenario?
 
     const { autoLogin: _autoLogin, sessionLogin: _sessionLogin, ...scriptConfig } = config;
     const script = scenario
-        ? generateScenarioScript(config.baseUrl, config.vus, config.duration, scenario, runId, config.sleepSeconds)
+        ? generateScenarioScript(config.baseUrl, config.vus, config.duration, scenario, runId, config.sleepSeconds, config.thresholds, config)
         : generateK6Script({ ...scriptConfig, runId });
 
     await writeFile(
         scriptPath,
         script,
-        "utf8"
+        {encoding:"utf8",mode:0o600,flag:"wx"}
     );
 
     if (run.cancelled) return cancelledBeforeStart(runId);
     return new Promise<K6ExecutionResult>((resolve, reject) => {
-        const K6_PATH =
-            process.env.K6_PATH || "k6";
+        const K6_PATH = executable;
 
         const child = spawn(
             K6_PATH,
@@ -851,8 +715,9 @@ async function executeK6Internal(config: K6TestConfig, run: ActiveRun, scenario?
             {
                 shell: false,
                 env: {
-                    ...process.env,
+                    ...childEnvironment(process.env),
                     ...(scenario && { SCENARIO_HEADERS: JSON.stringify(scenario.map(step => step.headers)) }),
+                    RESPONSE_ASSERTIONS: JSON.stringify(scenario ? scenario.map(step => parseAssertions(step.assertions)) : parseAssertions(config.assertions)),
                     ACCESS_TOKEN: "",
                     COMMON_REQUEST_HEADERS: JSON.stringify(requestHeaders),
                     CSRF_SETTINGS: JSON.stringify(config.csrf ?? null),
@@ -866,6 +731,7 @@ async function executeK6Internal(config: K6TestConfig, run: ActiveRun, scenario?
         run.child = child;
         run.phase = "running";
         run.loadStartedAt = Date.now();
+        if (!run.cancelled) run.monitoring?.start(run.loadStartedAt ?? Date.parse(run.startedAt));
         const stopLiveMetrics = startLiveMetrics(run, metricsPath, config);
         if (run.cancelled) child.kill("SIGINT");
         let stdout = "";
@@ -955,25 +821,36 @@ async function executeK6Internal(config: K6TestConfig, run: ActiveRun, scenario?
             for (const line of lines) processLogLine(line);
         }
 
-        child.stdout.on("data", (data: Buffer) => {
-            const chunk = data.toString();
+        child.stdout.setEncoding("utf8");
+        child.stderr.setEncoding("utf8");
+        child.stdout.on("data", (chunk: string) => {
+            run.logs.push("stdout", chunk);
             if (stdout.length < MAX_CAPTURED_LOG_LENGTH) {
                 stdout += chunk.slice(0, MAX_CAPTURED_LOG_LENGTH - stdout.length);
             }
             consumeChunk(chunk, "stdout");
         });
 
-        child.stderr.on("data", (data: Buffer) => {
-            const chunk = data.toString();
+        child.stderr.on("data", (chunk: string) => {
+            run.logs.push("stderr", chunk);
             if (stderr.length < MAX_CAPTURED_LOG_LENGTH) {
                 stderr += chunk.slice(0, MAX_CAPTURED_LOG_LENGTH - stderr.length);
             }
             consumeChunk(chunk, "stderr");
         });
 
-        child.on("error", (error) => { stopLiveMetrics(); reject(error); });
+        let spawnFailed = false;
+        child.on("error", () => {
+            spawnFailed = true;
+            run.monitoring?.stop();
+            stopLiveMetrics();
+            run.logs.push("stderr", "k6 프로세스를 실행하지 못했습니다. 실행 파일 및 권한을 확인하세요.\n");
+            resolve({ ...cancelledBeforeStart(runId), executionStatus: run.cancelled ? "cancelled" : "error", cancelled: run.cancelled, stderr: "" });
+        });
 
         child.on("close", async (exitCode) => {
+            if (spawnFailed) return;
+            run.monitoring?.stop();
             stopLiveMetrics();
             run.phase = "cleaning";
             try {
@@ -1001,14 +878,14 @@ async function executeK6Internal(config: K6TestConfig, run: ActiveRun, scenario?
                     const summary = JSON.parse(raw) as K6Summary;
                     if (scenario && summary.metrics) {
                         scenarioSteps = scenario.map((_, index) => {
-                            const counts = { succeeded: 0, http_failed: 0, extraction_failed: 0, skipped: 0, request_failed: 0 };
+                            const counts = { succeeded: 0, http_failed: 0, extraction_failed: 0, assertion_failed: 0, skipped: 0, request_failed: 0 };
                             for (const outcome of stepOutcomes) {
                                 counts[outcome] = metricValues(summary.metrics, `scenario_step_${index + 1}_${outcome}`).count ?? 0;
                             }
                             return counts;
                         });
                     }
-                    if (!summary.metrics?.["http_reqs{phase:load}"] && !summary.metrics?.["http_reqs{phase:csrf}"]) {
+                    if (!summary.metrics?.["http_reqs{phase:load}"] && !summary.metrics?.["http_reqs{phase:csrf}"] && !summary.metrics?.["dropped_iterations"] && !summary.metrics?.iterations) {
                         throw new Error("summary에 http_reqs 메트릭이 없습니다.");
                     }
                     metrics = extractMetrics(summary);

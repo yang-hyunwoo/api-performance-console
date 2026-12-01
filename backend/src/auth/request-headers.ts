@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isAllowedAuthOrigin, prepareCsrf } from "../csrf.js";
 import { isAllowedTarget } from "../target-policy.js";
-import type { K6TestConfig } from "../server.js";
+import type { K6TestConfig } from "../test-config.js";
 import type { ScenarioStep } from "../scenario.js";
 
 export interface AuthRunState { cancelled: boolean; loginAbort?: AbortController; }

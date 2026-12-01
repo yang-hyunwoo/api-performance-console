@@ -1,5 +1,5 @@
 import { needsCsrf, prepareCsrf } from '../csrf.js';
-import type { K6TestConfig } from '../server.js';
+import type { K6TestConfig } from '../test-config.js';
 import type { ScenarioStep } from '../scenario.js';
 import type { AuthRunState } from './request-headers.js';
 

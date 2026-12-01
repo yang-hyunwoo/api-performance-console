@@ -1,6 +1,9 @@
+import type { LoadMode } from "./load-settings";
 import type { ApiOperation, JsonValue } from "../../types/api";
 
+import type { Assertion } from "./assertions";
 export interface ScenarioStep {
+  assertions?: Assertion[];
   id: string;
   projectId?: string;
   gatewayPrefix?: string;
@@ -17,7 +20,12 @@ export interface ScenarioConfig {
   vus: number;
   duration: string;
   sleepSeconds: number;
+  loadMode?: LoadMode;
+  arrivalStartRate?: number; arrivalRate?: number; maxVus?: number;
+  rampUpDuration?: string; holdDuration?: string; rampDownDuration?: string;
+  thresholds?: { enabled: boolean; avgMs?: number; p95Ms?: number; p99Ms?: number; failureRatePercent?: number; minRps?: number; minTps?: number; maxDroppedIterations?: number };
   steps: Array<{
+    assertions?: Assertion[];
     id: string;
     baseUrl?: string;
     method: string;
@@ -57,10 +65,14 @@ export function resolveVariables(value: unknown, variables: Record<string, unkno
 export function validateScenario(config: ScenarioConfig): void {
   const url = new URL(config.baseUrl);
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("Base URL은 인증 정보가 없는 HTTP(S) URL이어야 합니다.");
-  if (!Number.isInteger(config.vus) || config.vus < 1) throw new Error("VU는 1 이상이어야 합니다.");
+  if (!Number.isInteger(config.vus) || config.vus < 1 || config.vus > 1501) throw new Error("VU는 1 이상이어야 합니다.");
   if (!/^\d+(s|m|h)$/.test(config.duration)) throw new Error("실행 시간 형식이 올바르지 않습니다.");
   if (!Number.isFinite(config.sleepSeconds) || config.sleepSeconds < 0 || config.sleepSeconds > 10) {
     throw new Error("반복 사이 대기 시간은 0~10초로 입력해주세요.");
+  }
+  if (config.loadMode === "arrival" || config.loadMode === "ramping-arrival") {
+    if (!Number.isInteger(config.arrivalRate) || config.arrivalRate! < 1 || config.arrivalRate! > 10000 || !Number.isInteger(config.maxVus) || config.maxVus! < config.vus || config.maxVus! > 1501 || config.sleepSeconds !== 0) throw new Error("유입률 및 VU 설정을 확인해주세요.");
+    if(config.loadMode === "ramping-arrival" && (!Number.isInteger(config.arrivalStartRate) || config.arrivalStartRate! < 0 || config.arrivalStartRate! > config.arrivalRate!)) throw new Error("시작 유입률을 확인해주세요.");
   }
   if (!config.steps.length) throw new Error("최소 한 개의 API가 필요합니다.");
   const available = new Set<string>();
